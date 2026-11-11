@@ -174,6 +174,7 @@ DEFAULT_DATA = {
          "members": [], "auto_sources": [], "is_default": True},
     ],
     "settings": {"auto_health": False, "health_interval_minutes": 30, "health_timeout": 3,
+                 "deep_timeout": 10,
                  "sr_final_group": "", "sr_udp_relay": True,
                  "sr_test_url": "http://www.gstatic.com/generate_204",
                  "sr_interval": 300, "sr_tolerance": 50,
@@ -382,6 +383,7 @@ PROBE_STATES = {
     "error":     "无法确认（探测出错）",
     "deep":      "可用（内核真实协议握手 + 代理请求成功）",
     "deep_fail": "不可用（真实协议握手或代理请求失败）",
+    "deep_unknown": "无法确认（真实协议测速失败或超时，可能是网络阻断）",
 }
 # 内核不支持的协议 → 只做端口层回退探测
 _DEEP_LOCK = threading.Lock()
@@ -464,6 +466,8 @@ def run_health_check(node_ids=None):
                 state, latency = "error", None
             alive, probe, lat = _merge_shallow_probe(node, state, latency)
             node["alive"], node["probe"], node["latency_ms"] = alive, probe, lat
+            if probe not in ("deep_unknown", "deep_fail"):
+                node.pop("probe_error", None)
             node["checked_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
             results.append({"id": node["id"], "name": node["name"],
                             "probe": state, "alive": alive,
@@ -579,10 +583,32 @@ def node_to_mihomo(node):
 
     try:
         if t == "ss":
-            return {"name": name, "type": "ss", "server": node["server"],
-                    "port": int(node["port"]),
-                    "cipher": node.get("method") or "aes-128-gcm",
-                    "password": node.get("password") or "", "udp": True}
+            p = {"name": name, "type": "ss", "server": node["server"],
+                 "port": int(node["port"]),
+                 "cipher": node.get("method") or "aes-128-gcm",
+                 "password": node.get("password") or "", "udp": True}
+            plugin = (node.get("plugin") or "").strip()
+            if plugin:
+                opts = {}
+                for item in (node.get("plugin_opts") or "").split(";"):
+                    item = item.strip()
+                    if not item:
+                        continue
+                    key, sep, value = item.partition("=")
+                    opts[key.strip()] = value.strip() if sep else True
+                if plugin == "obfs-local":
+                    plugin = "obfs"
+                if plugin == "obfs":
+                    mode = opts.pop("obfs", None)
+                    host = opts.pop("obfs-host", None)
+                    if mode:
+                        opts["mode"] = mode
+                    if host:
+                        opts["host"] = host
+                p["plugin"] = plugin
+                if opts:
+                    p["plugin-opts"] = opts
+            return p
         if t == "vmess":
             p = {"name": name, "type": "vmess", "server": node["server"],
                  "port": int(node["port"]), "uuid": node.get("uuid", ""),
@@ -753,7 +779,7 @@ def deep_check(node_ids=None):
 
     结果写回：
       可用    alive=True,  probe='deep',       latency_ms=真实握手毫秒
-      不可用  alive=False, probe='deep_fail'
+      未确认  alive=None, probe='deep_unknown'（超时或代理请求失败）
     内核不支持的协议（ssr / brook / juicity / gost / naive / http3）降级为
     端口层探测，如实标注「仅端口可达 / 不可用 / 无法确认」，不假装是实测通过。
     """
@@ -785,6 +811,7 @@ def _port_fallback_check(node_ids=None):
                 node["alive"] = (True if state == "ok"
                                  else False if state in ("refused", "dns")
                                  else None)
+                node.pop("probe_error", None)
                 node["latency_ms"] = latency
                 node["checked_at"] = now
                 out.append({"id": node["id"], "name": node["name"], "probe": state,
@@ -856,27 +883,38 @@ def _deep_check_locked(node_ids=None):
                 except Exception:
                     time.sleep(0.2)
             if ready:
-                # 单节点探测要快速失败；批量测速不应被少数失联节点拖到数分钟。
-                # 贴近 Surge/Shadowrocket 的失败反馈速度：失联节点尽快淘汰，
-                # 同时给跨境 TLS 握手保留足够时间。
-                probe_timeout = min(max(float(data.get("settings", {}).get("health_timeout", 3)), 1.2), 3.0)
+                # 给跨境 TLS / Reality 握手留出时间；配置值限制在 3–30 秒。
+                # 批量探测并发执行，单个慢节点不会串行拖延整批测速。
+                try:
+                    configured_timeout = float(data.get("settings", {}).get("deep_timeout", 10))
+                except (TypeError, ValueError):
+                    configured_timeout = 10.0
+                probe_timeout = min(max(configured_timeout, 3.0), 30.0)
                 def probe_one(nid, name):
                     try:
                         r = sess.get(f"{api}/proxies/{urllib.parse.quote(name, safe='')}/delay",
                                      params={"timeout": int(probe_timeout * 1000), "url": test_url},
-                                     timeout=probe_timeout + 1.0)
+                                     timeout=probe_timeout + 2.0)
                         if r.ok:
-                            return nid, int(r.json().get("delay") or 0)
-                    except Exception:
-                        pass
-                    return nid, None
+                            return nid, int(r.json().get("delay") or 0), None
+                        try:
+                            detail = (r.json().get("message") or r.text or "").strip()
+                        except Exception:
+                            detail = (r.text or "").strip()
+                        return nid, None, detail[:240] or f"HTTP {r.status_code}"
+                    except requests.Timeout:
+                        return nid, None, "测速请求超时"
+                    except Exception as exc:
+                        return nid, None, str(exc)[:240] or "测速请求失败"
 
                 with concurrent.futures.ThreadPoolExecutor(max_workers=48) as ex:
                     futs = [ex.submit(probe_one, n["id"], name_by_id[n["id"]])
                             for n in targets if n["id"] in name_by_id]
                     for fut in concurrent.futures.as_completed(futs):
-                        nid, delay = fut.result()
+                        nid, delay, error = fut.result()
                         results[nid] = delay
+                        if error:
+                            results[f"{nid}:error"] = error
         finally:
             proc.terminate()
             try:
@@ -891,12 +929,14 @@ def _deep_check_locked(node_ids=None):
         if n["id"] not in name_by_id:
             continue
         delay = results.get(n["id"])
-        n["alive"] = delay is not None
+        n["alive"] = delay is not None if delay is not None else None
         n["latency_ms"] = delay
-        n["probe"] = "deep" if delay is not None else "deep_fail"
+        n["probe"] = "deep" if delay is not None else "deep_unknown"
+        n["probe_error"] = results.get(f"{n['id']}:error")
         n["checked_at"] = now
         out.append({"id": n["id"], "name": n["name"], "probe": n["probe"],
-                    "alive": n["alive"], "latency_ms": n["latency_ms"]})
+                    "alive": n["alive"], "latency_ms": n["latency_ms"],
+                    "error": n["probe_error"]})
 
     # 端口层回退：内核不支持的协议，只确认端口是否可达
     if fallback:
@@ -913,6 +953,7 @@ def _deep_check_locked(node_ids=None):
                 node["alive"] = (True if state == "ok"
                                  else False if state in ("refused", "dns")
                                  else None)
+                node.pop("probe_error", None)
                 node["latency_ms"] = latency
                 node["checked_at"] = now
                 out.append({"id": node["id"], "name": node["name"], "probe": state,
@@ -2318,6 +2359,12 @@ def api_settings():
                   "require_login"):
             if k in payload:
                 data["settings"][k] = payload[k]
+        if "deep_timeout" in payload:
+            try:
+                data["settings"]["deep_timeout"] = min(
+                    max(float(payload["deep_timeout"]), 3.0), 30.0)
+            except (TypeError, ValueError):
+                return jsonify({"error": "深度测速超时必须是 3–30 秒"}), 400
         if "sr_dns" in payload:
             data["settings"]["sr_dns"] = norm_sr_dns(payload["sr_dns"])
         save_data(data)

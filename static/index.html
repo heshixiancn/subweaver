@@ -1346,6 +1346,13 @@ textarea{padding:13px 14px;border-radius:11px}
       </span>
     </div>
     <div class="field">
+      <label for="deepTimeout">真实测速超时</label>
+      <span class="suffix">
+        <input type="number" id="deepTimeout" min="3" max="30" step="1" style="width:70px" onchange="saveSettings()">
+        <span>秒（3–30）</span>
+      </span>
+    </div>
+    <div class="field">
       <label class="switch" title="关闭后不显示登录页，打开页面直接进入（适合仅本机使用）">
         <input type="checkbox" id="requireLogin" onchange="onRequireLoginChange()">登录密码</label>
       <button class="btn ghost sm" id="btnChangePw" style="display:none;margin-left:10px" onclick="changePassword()">改密码</button>
@@ -1718,7 +1725,7 @@ function copyBtn(btn, text) {
 const PROBE_TEXT = {
   ok: '端口可达', refused: '失败', timeout: '超时',
   dns: '失败', udp: '超时', error: '超时',
-  deep: '', deep_fail: '超时',
+  deep: '', deep_fail: '失败', deep_unknown: '无法确认',
 };
 function probeInfo(n) {
   if (n.alive === true) {
@@ -1730,12 +1737,13 @@ function probeInfo(n) {
     const t = PROBE_TEXT[n.probe] || '失败';
     return {text: t, cls: t === '失败' ? 'bad' : 'mut'};
   }
+  if (n.probe === 'deep_unknown') return {text: '无法确认', cls: 'mut'};
   if (n.probe) return {text: '超时', cls: 'mut'};
   return {text: '—', cls: 'line'};
 }
 const PROBE_TIP = {
   bad: '不可用：端口未开 / 域名解析失败 / 内核真实握手与代理请求失败',
-  mut: '超时：连接无应答，可能是本机网络阻断，也可能节点已失效',
+  mut: '测速未成功，无法确认节点状态；可能是网络阻断或超时，可尝试延长真实测速超时',
   warn: '可用，但只验证了端口可达：该协议内核不支持端到端验证',
   line: '尚未测速',
   portOnly: '端口可达：该协议内核不支持端到端验证，实际可用性建议在客户端确认',
@@ -1747,7 +1755,7 @@ function groupHealthPill(g) {
   const parts = [`<span class="ht-ok">${g.alive_count} 可用</span>`];
   if (g.port_only_count) parts.push(`<span class="ht-warn">${g.port_only_count} 仅端口</span>`);
   if (g.dead_count) parts.push(`<span class="ht-bad">${g.dead_count} 失败</span>`);
-  if (g.unknown_count) parts.push(`${g.unknown_count} 超时`);
+  if (g.unknown_count) parts.push(`${g.unknown_count} 待确认`);
   return `<span class="ghealth">${parts.join('<i>·</i>')}</span>`;
 }
 const srcName = n => n.source === 'custom' ? '自定义' : (state.subNames[n.source] || n.source_name || '订阅');
@@ -1953,12 +1961,13 @@ function renderNodeTable() {
     const health = (alive + dead)
       ? [`<span class="ht-ok">${alive} 可用</span>`,
          dead ? `<span class="ht-bad">${dead} 失败</span>` : '',
-         unknown ? `${unknown} 超时` : ''].filter(Boolean).join('<i>·</i>')
+         unknown ? `${unknown} 待确认` : ''].filter(Boolean).join('<i>·</i>')
       : (nodes.length ? '未测速' : (sub?.error ? '抓取失败' : '暂无节点'));
     const cards = nodes.map(n => {
       const p = probeInfo(n);
-      const tip = (n.probe === 'deep' || n.probe === 'ok') ? PROBE_TIP[n.probe === 'ok' ? 'portOnly' : 'deep']
-        : PROBE_TIP[p.cls] || '';
+      const tip = n.probe === 'deep' || n.probe === 'ok'
+        ? PROBE_TIP[n.probe === 'ok' ? 'portOnly' : 'deep']
+        : [n.probe_error, PROBE_TIP[p.cls]].filter(Boolean).join(' · ');
       return `<div class="ncard" title="${esc(n.name + ' · ' + n.server + ':' + n.port)}${tip ? ' — ' + esc(tip) : ''}">
         <div class="ncard-t"><span class="nname">${esc(n.name)}</span>
           <span class="lat ${p.cls}">${esc(p.text)}</span></div>
@@ -2174,11 +2183,12 @@ async function testNode(id) {
     const res = (r.results || [])[0];
     if (!res) return toast('测速失败', false);
     const n = state.nodes.find(x => x.id === id);
-    if (n) Object.assign(n, {probe: res.probe, alive: res.alive, latency_ms: res.latency_ms});
+    if (n) Object.assign(n, {probe: res.probe, alive: res.alive,
+      latency_ms: res.latency_ms, probe_error: res.error});
     renderNodeTable(); loadGroups();
     toast(res.alive === true
       ? `${res.name}：可用，延迟 ${res.latency_ms ?? '?'} ms`
-      : res.alive === false ? `${res.name}：不可用` : `${res.name}：无法确认（超时）`);
+      : res.alive === false ? `${res.name}：不可用` : `${res.name}：测速未成功，无法确认节点状态`);
   } catch (e) { toast(e.error || '测速失败', false); }
   finally { _testingNodes.delete(id); }
 }
@@ -2774,12 +2784,14 @@ async function loadSettings() {  const d = await api('/api/settings');
   state.hasPassword = !!d.has_password;
   $('autoHealth').checked = !!settings.auto_health;
   $('healthInterval').value = settings.health_interval_minutes;
+  $('deepTimeout').value = settings.deep_timeout || 10;
   $('requireLogin').checked = settings.require_login !== false;
   $('btnChangePw').style.display = state.hasPassword ? '' : 'none';
 }
 async function saveSettings() {
   const body = {auto_health: $('autoHealth').checked,
-    health_interval_minutes: parseInt($('healthInterval').value || '30', 10)};
+    health_interval_minutes: parseInt($('healthInterval').value || '30', 10),
+    deep_timeout: parseInt($('deepTimeout').value || '10', 10)};
   await api('/api/settings', {method: 'PUT', body});
   state.settings = {...state.settings, ...body};
   toast(body.auto_health ? `已开启自动测速（每 ${body.health_interval_minutes} 分钟）` : '已关闭自动测速');
