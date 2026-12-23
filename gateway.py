@@ -72,6 +72,11 @@ def outbound(n):
     return p
 
 
+def listen_address(group):
+    # Docker publishes ports on the container interface, not its loopback.
+    return os.getenv("SS_SOCKS_LISTEN") or group.get("socks5_listen") or "127.0.0.1"
+
+
 def build(data, members):
     outputs = []
     for n in data['nodes']:
@@ -95,7 +100,7 @@ def build(data, members):
         if not ids or not g.get('socks5_enabled',True):
             continue
         tag = 'g-'+g['id']
-        inputs.append(dict(type='socks',tag=tag,listen=g.get('socks5_listen') or '127.0.0.1',
+        inputs.append(dict(type='socks',tag=tag,listen=listen_address(g),
                            listen_port=int(g.get('socks5_port') or 18080+i)))
         rules.append(dict(inbound=[tag],action='route',outbound=tag))
         if g['strategy']=='latency':

@@ -4,26 +4,33 @@
 
 ## 部署
 
-准备一个已有的 MySQL 8 数据库，字符集 utf8mb4。复制 .env.example 为 .env，填写 MYSQL_HOST、MYSQL_PORT、MYSQL_DATABASE、MYSQL_USER、MYSQL_PASSWORD。账户需要创建 sw_config 表及查询、写入和更新权限。MYSQL_SSL_CA 可指定容器内挂载的 CA 文件。配置以带版本号的 JSON 保存，写入冲突时返回 409。单实例运行。
+### 两个独立的 Compose 项目
 
-Docker 中 MYSQL_HOST 应为容器能访问的地址。SS_SOCKS_ADVERTISE 填客户端可访问的宿主机地址。仅在可信网络开放 5017 和无认证的 18080–18089 TCP/UDP 端口。SUBWEAVER_HTTP_PROXY 只控制订阅下载。
-
-```sh
-docker build -t subweaver:local .
-```
-
-Compose 默认引用 GHCR latest。测试本地构建时将 image 改为 subweaver:local，或等待新版镜像发布并执行 docker compose pull。
-
-升级旧版时先停止旧服务，备份整个 data 目录，确保目标库为空。在第一次启动新版之前执行以下迁移。全新安装跳过迁移。
+先启动已有的 MySQL 项目。确保两个项目在同一 Docker 主机，共用外部网络 `mysql-network`，MySQL 在此网络中的服务名或别名为 `mysql`。不需要发布数据库端口。应用在启动时对临时连接故障最多重试 9 次，凭据错误直接报错。
 
 ```sh
-docker compose run --rm --no-deps subweaver python db.py /app/data/shadowrocket.db
-docker compose up -d
+docker network inspect mysql-network --format '{{json .IPAM.Config}}'
+cp .env.example .env.local
 ```
 
-迁移只读 SQLite，保留节点、分组、规则、密码哈希与发布令牌。已有配置会拒绝覆盖。回退时使用 v1-pre-rewrite 对应镜像及原数据备份，新写入 MySQL 的变更不会回写旧库。
+使用管理员账号按顺序执行 [建库](sql/01_database.sql)、[建表](sql/02_schema.sql)、[创建用户](sql/03_user.sql)、[授权](sql/04_grants.sql)。MySQL 8.0.18 起支持脚本中的随机密码。将授权和用户脚本里的 MYSQL_CLIENT_NET 替换为实际网络地址和掩码。例如网络为 172.20.0.0/16 时使用 172.20.0.0/255.255.0.0。这样容器重建后 IP 变化仍可连接。已有账号可跳过创建用户，按实际账号来源授权。
 
-本地开发安装 sing-box 1.12.14（含 QUIC、uTLS、Clash API），用 SING_BOX_BIN 指定路径。配置 .env 后执行以下命令。
+编辑 .env.local，用单引号包裹第三步返回的 MYSQL_PASSWORD，填写 MySQL 网络别名和容器内端口。LAN_IP 填 Docker 主机局域网地址，默认 192.168.0.4。该地址用于绑定管理页面和无认证分组端口，仅在可信局域网使用。Compose 命令加 --env-file .env.local 才会将其中的 LAN_IP 用于端口插值。
+
+```sh
+docker compose --env-file .env.local pull
+# 仅旧版迁移执行下一行。先停止旧服务，备份 data，确保新表为空。
+docker compose --env-file .env.local run --rm --no-deps -v "$PWD/data:/legacy:ro" subweaver python db.py /legacy/shadowrocket.db
+docker compose --env-file .env.local up -d
+```
+
+常规运行只将配置持久化在外部 MySQL。订阅文件在容器 /tmp/subweaver-output 内重新生成，无需宿主机目录写权限。需要持久保存静态包时用页面导出功能。
+
+旧 MySQL 单表版本请先备份并停止旧服务，执行建表、授权及 [旧表读取授权](sql/05_legacy_access.sql)，再将上面的 SQLite 迁移命令换成 `docker compose --env-file .env.local run --rm --no-deps subweaver python db.py --from-snapshot`。保留旧 sw_config 作为备份。两种迁移方式只选一种，均在首次启动前执行。
+
+迁移只读旧数据，保留节点、分组、规则、密码哈希与发布令牌。已有配置会拒绝覆盖。回退时使用 v1-pre-rewrite 对应镜像及原数据备份，新写入 MySQL 的变更不会回写旧库。
+
+本地开发安装 sing-box 1.12.14（含 QUIC、uTLS、Clash API），用 SING_BOX_BIN 指定路径。配置 .env.local 后执行以下命令。
 
 ```sh
 python3 -m venv .venv

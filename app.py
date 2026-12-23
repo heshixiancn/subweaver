@@ -45,9 +45,6 @@ OUTPUT_DIR = os.environ.get("SS_OUTPUT_DIR") or os.path.join(DATA_DIR, "output")
 _store = store_mod.Store()
 _gateway = gateway.Gateway()
 
-# 分组 SOCKS5 的默认监听地址。容器里必须用 SS_SOCKS_LISTEN=0.0.0.0：
-# Docker 的端口转发打到容器 IP，绑回环的话即使 -p 发布了端口，外面也连不进来。
-DEFAULT_SOCKS_LISTEN = os.environ.get("SS_SOCKS_LISTEN") or "127.0.0.1"
 # 容器部署时，界面/复制出来的地址不可能是容器内网 IP，用这个显式指定宿主机地址。
 SOCKS_ADVERTISE = (os.environ.get("SS_SOCKS_ADVERTISE") or "").strip()
 
@@ -205,7 +202,7 @@ def load_data():
             g.setdefault("strategy", "manual")
             g.pop("skip_dead", None)        # 「自动剔除不可用」功能已按用户要求移除，顺带清掉历史残留
             g.setdefault("socks5_enabled", True)
-            g.setdefault("socks5_listen", DEFAULT_SOCKS_LISTEN)
+            g.setdefault("socks5_listen", None)
             g.setdefault("socks5_port", 0)
             g.setdefault("test_url", "")
             g.setdefault("interval", 0)
@@ -361,8 +358,13 @@ def _prepare_refreshed_nodes(data, sub_id, nodes):
     old = { _node_fingerprint(n): n for n in data["nodes"]
             if n.get("source") == sub_id }
     out = []
+    seen = set()
     for node in nodes:
-        previous = old.get(_node_fingerprint(node))
+        fingerprint = _node_fingerprint(node)
+        if fingerprint in seen:
+            continue
+        seen.add(fingerprint)
+        previous = old.get(fingerprint)
         node.update({"id": previous.get("id") if previous else secrets.token_hex(4),
                      "source": sub_id, "alive": None, "latency_ms": None})
         node["source_name"] = next((s.get("name") for s in data["subscriptions"]
@@ -475,8 +477,7 @@ def run_health_check(node_ids=None):
             results.append({"id": node["id"], "name": node["name"],
                             "probe": state, "alive": alive,
                             "latency_ms": lat})
-    save_data(data)
-    regen_outputs(data)
+    _store.save_health(targets,data["_revision"])
     alive = sum(1 for r in results if r["alive"] is True)
     dead = sum(1 for r in results if r["alive"] is False)
     states = {}
@@ -648,14 +649,17 @@ def _deep_check_locked(node_ids=None):
 
     with _lock:
         latest = load_data()
+        updates = []
         measured = {n["id"]: n for n in targets}
         for n in latest["nodes"]:
             old = measured.get(n["id"])
             if old and protocols.make_uri(n) == protocols.make_uri(old):
+                updates.append(n)
                 for key in ("alive","probe","latency_ms","checked_at","probe_error"):
                     n[key] = old.get(key)
-        save_data(latest)
-        regen_outputs(latest)
+        _store.save_health(updates, latest["_revision"])
+        if _gateway.status()['running'] and any(g['strategy']=='failover' for g in latest['groups']):
+            _gateway.sync(latest,group_member_nodes)
     alive = sum(1 for r in out if r["alive"] is True)
     dead = sum(1 for r in out if r["alive"] is False)
     port_only = sum(1 for r in out if r["probe"] == "ok")
@@ -1071,7 +1075,7 @@ def build_surge_gateway_conf(data, only_group=None):
         names.append(name)
         port = int(g.get("socks5_port") or (18080 + i))
         # 客户端要填的是能连上的地址：通配绑定（0.0.0.0）换成局域网 IP
-        host = _client_host(g.get("socks5_listen"))
+        host = _client_host(gateway.listen_address(g))
         lines.append(f"{name} = socks5, {host}, {port}")
     # 分组级配置中，代理名称可能与分组名称相同；策略组必须使用独立名称，
     # 否则 Surge 会把同名代理与策略组解析为冲突项。
@@ -1832,7 +1836,7 @@ def api_groups():
                      g["strategy"])
         socks_enabled = g.get("socks5_enabled", True)
         socks_port = int(g.get("socks5_port") or (18080 + index))
-        socks_listen = g.get("socks5_listen") or DEFAULT_SOCKS_LISTEN
+        socks_listen = gateway.listen_address(g)
         # 空分组不会生成监听器（build_config 里直接 continue），此时给出地址会误导
         socks_active = g["id"] in selected
         g = dict(g, current_node=selected.get(g["id"]))
@@ -1846,7 +1850,8 @@ def api_groups():
                     # 展示/复制用客户端实际能连的地址：通配绑定换成局域网 IP
                     "socks5_address": f"{_client_host(socks_listen)}:{socks_port}" if socks_active else "",
                     **_probe_counts(nodes)})
-    return jsonify({"groups": out, "strategies": STRATEGIES})
+    return jsonify({"groups": out, "strategies": STRATEGIES,
+                    "managed_listen": os.getenv("SS_SOCKS_LISTEN") or ""})
 
 
 @app.route("/api/groups", methods=["POST"])
@@ -1874,7 +1879,7 @@ def api_add_group():
              "members": g.get("members") or [],
              "auto_sources": g.get("auto_sources") or [],
              "socks5_enabled": bool(g.get("socks5_enabled", True)),
-             "socks5_listen": g.get("socks5_listen") or DEFAULT_SOCKS_LISTEN,
+             "socks5_listen": g.get("socks5_listen") or None,
              "socks5_port": requested_port,
              "test_url": g.get("test_url") or "",
              "interval": int(g.get("interval") or 0),

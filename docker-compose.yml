@@ -1,24 +1,24 @@
 services:
   subweaver:
-    env_file: .env
     image: ghcr.io/heshixiancn/subweaver:latest
     container_name: subweaver
-    ports:
-      # Web 配置界面
-      - "5017:5017"
-      # 分组 SOCKS5 出口（默认 18080 起，每组一个）。少了这段，
-      # 容器里的 sing-box 网关虽然跑着，宿主机/局域网连不上代理端口。
-      # 只给本机用可以收紧成 "127.0.0.1:18080-18089:18080-18089/tcp"
-      - "18080-18089:18080-18089/tcp"
-      - "18080-18089:18080-18089/udp"
-    volumes:
-      # 数据（订阅产物）持久化到宿主机 ./data
-      - ./data:/app/data
+    restart: unless-stopped
+    env_file:
+      - .env.local
     environment:
       TZ: Asia/Shanghai
-      # 分组监听地址：容器内必须是 0.0.0.0，否则端口映射转发不进来
+      HOST: 0.0.0.0
+      PORT: 5017
       SS_SOCKS_LISTEN: 0.0.0.0
-      # 可选：订阅抓取专用出站代理。Mac Docker 可在 .env 中设为
-      # SUBWEAVER_HTTP_PROXY=http://host.docker.internal:6152
-      SUBWEAVER_HTTP_PROXY: ${SUBWEAVER_HTTP_PROXY:-}
-    restart: unless-stopped
+      SS_SOCKS_ADVERTISE: "${LAN_IP:-192.168.0.4}"
+      SS_OUTPUT_DIR: /tmp/subweaver-output
+    ports:
+      - "${LAN_IP:-192.168.0.4}:5017:5017"
+      - "${LAN_IP:-192.168.0.4}:18080-18089:18080-18089/tcp"
+      - "${LAN_IP:-192.168.0.4}:18080-18089:18080-18089/udp"
+    networks:
+      - mysql-network
+
+networks:
+  mysql-network:
+    external: true

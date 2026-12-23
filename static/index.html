@@ -515,7 +515,7 @@ details.card[open]>summary{border-bottom:1px solid var(--hair)}
 .nsec-empty .empty-status{color:var(--danger);font-weight:560}
 /* 刷新中的旋转动画 */
 @keyframes ssrot{to{transform:rotate(360deg)}}
-.btn.spinning svg{animation:ssrot .9s linear infinite}
+
 .ncard{background:rgba(255,255,255,.72);border:1px solid var(--hair);
   border-radius:10px;padding:9px 12px;transition:border-color .18s,box-shadow .18s}
 .ncard:hover{border-color:rgba(0,122,255,.25);box-shadow:0 2px 8px rgba(20,30,60,.06)}
@@ -908,6 +908,22 @@ body{background:radial-gradient(ellipse at 80% 0%,#dceaff,transparent 53%),linea
 .node-picker-trigger{background:#edf4ff;color:#135caf;font-weight:600;border:none}
 .node-picker-lat,.group-node-lat{margin-left:auto;text-align:right;white-space:nowrap}
 @media(max-width:760px){.gcard{padding:16px}.ggrid{gap:12px}.node-picker.open .node-picker-menu{position:relative;top:4px;max-height:42dvh;box-shadow:none}}
+
+/* Keep the control's original size while an action is pending. */
+button[data-working]{position:relative;cursor:progress!important;opacity:1!important;transform:none!important}
+button[data-working] .action-label{display:flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap}
+.action-label::before,.toast.pending::before{content:"";display:inline-block;width:13px;height:13px;flex:none;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;animation:ssrot .75s linear infinite}
+button.icon[data-working],.node-picker-trigger[data-working]{color:var(--accent)!important;background:#e5efff!important}
+.ncard-s .nops:has([data-working]),.nsec .nsops:has([data-working]),.gcard .nops:has([data-working]){opacity:1}
+.toast.pending{border-left-color:var(--accent);font-variant-numeric:tabular-nums}
+.toast.pending::before{color:var(--accent)}
+#toast .toast{max-width:min(380px,calc(100vw - 36px));overflow-wrap:anywhere}
+@media(max-width:760px){
+  #toast,#toast[popover]{right:16px;bottom:calc(82px + env(safe-area-inset-bottom))}
+}
+@media(prefers-reduced-motion:reduce){
+ .action-label::before,.toast.pending::before,.toast{animation:none}
+}
 </style>
 </head>
 <body>
@@ -923,11 +939,11 @@ body{background:radial-gradient(ellipse at 80% 0%,#dceaff,transparent 53%),linea
     <div class="field">
       <label>管理密码</label>
       <input type="password" id="authPassword" placeholder="请输入密码" autocomplete="current-password"
-        onkeydown="if(event.key==='Enter')authSubmit()">
+        onkeydown="if(event.key==='Enter' && !event.isComposing)$('authSubmitBtn').click()">
     </div>
-    <button class="btn" id="authSubmitBtn" style="width:100%;height:38px;margin-top:18px" onclick="authSubmit()">进入配置中心</button>
+    <button class="btn" id="authSubmitBtn" style="width:100%;height:38px;margin-top:18px" onclick="perform(this, '登录中', authSubmit)">进入配置中心</button>
     <div class="auth-foot" id="authHint" style="display:none"></div>
-    <button class="btn ghost" id="authRetry" style="display:none;width:100%;height:36px;margin-top:10px" onclick="checkStatus()">重试连接</button>
+    <button class="btn ghost" id="authRetry" style="display:none;width:100%;height:36px;margin-top:10px" onclick="perform(this, '连接中', checkStatus)">重试连接</button>
     <div class="auth-foot">配置包含节点信息，请勿在公共网络下长期开放</div>
   </div>
 </div>
@@ -981,7 +997,7 @@ body{background:radial-gradient(ellipse at 80% 0%,#dceaff,transparent 53%),linea
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1 1.55V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1-1.55 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.55-1H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.55-1 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h0a1.7 1.7 0 0 0 1-1.55V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1 1.55h0a1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v0a1.7 1.7 0 0 0 1.55 1H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.55 1z"/></svg>
         <span>设置</span>
       </button>
-      <button class="btn ghost sm" id="btnLogout" style="margin-top:8px" onclick="logout()" title="退出登录">
+      <button class="btn ghost sm" id="btnLogout" style="margin-top:8px" onclick="perform(this, '退出中', logout)" title="退出登录">
         <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg>
         <span>退出登录</span>
       </button>
@@ -1096,7 +1112,7 @@ body{background:radial-gradient(ellipse at 80% 0%,#dceaff,transparent 53%),linea
           </div>
         </div>
         <div class="card-foot" style="display:none">
-          <button class="btn" onclick="saveRules()">保存规则</button>
+          <button class="btn" onclick="perform(this, '保存规则中', saveRules)">保存规则</button>
           <span class="spacer" style="flex:1"></span>
           <span class="dim" id="ruleFootHint">动作可选 <code class="chip">走默认出口</code>
             <code class="chip">直连</code> <code class="chip">拦截</code>，或指定某个策略组；
@@ -1147,7 +1163,7 @@ body{background:radial-gradient(ellipse at 80% 0%,#dceaff,transparent 53%),linea
         <summary>高级设置</summary>
         <div class="card-body">
           <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:14px">
-            <button class="btn danger sm" onclick="rotateToken()">重置 Token</button>
+            <button class="btn danger sm" onclick="perform(this, '重置中', rotateToken)">重置 Token</button>
             <span class="dim">重置后旧链接立即失效</span>
           </div>
           <div class="urlrow">
@@ -1157,19 +1173,19 @@ body{background:radial-gradient(ellipse at 80% 0%,#dceaff,transparent 53%),linea
           <div class="urlrow">
             <span class="tag">索引</span><span class="u" id="groupsJsonUrl"></span>
             <a class="btn ghost sm" id="groupsJsonLink" href="#" target="_blank">打开</a>
-            <button class="btn ghost sm" onclick="openPreview(state.publish.raw_url,'全部节点')">预览订阅内容</button>
+            <button class="btn ghost sm" onclick="perform(this, '加载预览中', () => openPreview(state.publish.raw_url,'全部节点'))">预览订阅内容</button>
           </div>
           <div class="grid" style="margin-top:16px">
             <div class="field"><label>默认出口（[Rule] FINAL 指向的分组）</label>
-              <select id="srFinal" onchange="saveSrSettings()"></select></div>
+              <select id="srFinal" onchange="perform(this, '保存配置中', saveSrSettings)"></select></div>
             <div class="field"><label>UDP 转发</label>
-              <label class="switch" style="height:36px"><input type="checkbox" id="srUdp" onchange="saveSrSettings()">在配置中启用 udp-relay</label></div>
+              <label class="switch" style="height:36px"><input type="checkbox" id="srUdp" onchange="perform(this, '保存配置中', saveSrSettings)">在配置中启用 udp-relay</label></div>
             <div class="field"><label>测速地址</label>
-              <input type="text" id="srTestUrl" onchange="saveSrSettings()"></div>
+              <input type="text" id="srTestUrl" onchange="perform(this, '保存配置中', saveSrSettings)"></div>
             <div class="field"><label>测速间隔（秒）</label>
-              <input type="number" id="srInterval" onchange="saveSrSettings()"></div>
+              <input type="number" id="srInterval" onchange="perform(this, '保存配置中', saveSrSettings)"></div>
             <div class="field"><label>切换容差（毫秒）</label>
-              <input type="number" id="srTolerance" onchange="saveSrSettings()"></div>
+              <input type="number" id="srTolerance" onchange="perform(this, '保存配置中', saveSrSettings)"></div>
           </div>
           <ol class="steps" style="margin-top:16px">
             <li><b>订阅自动更新</b> — Shadowrocket → 设置 → 服务器订阅 → 打开「打开时更新」；配置文件方式在「配置」页左滑刷新。改动本页配置后，客户端刷新即同步。</li>
@@ -1184,15 +1200,15 @@ body{background:radial-gradient(ellipse at 80% 0%,#dceaff,transparent 53%),linea
             </div>
             <div class="grid">
               <div class="field"><label>全局 DNS（dns-server）</label>
-                <input type="text" id="dnsServers" onchange="saveDns()"
+                <input type="text" id="dnsServers" onchange="perform(this, '保存 DNS 中', saveDns)"
                   placeholder="system, 223.5.5.5, 119.29.29.29"></div>
               <div class="field"><label>直连 DNS（direct-dns-server，可空）</label>
-                <input type="text" id="dnsDirect" onchange="saveDns()" placeholder="留空则跟随全局 DNS"></div>
+                <input type="text" id="dnsDirect" onchange="perform(this, '保存 DNS 中', saveDns)" placeholder="留空则跟随全局 DNS"></div>
               <div class="field"><label>兜底 DNS（fallback-dns-server，可空）</label>
-                <input type="text" id="dnsFallback" onchange="saveDns()" placeholder="查询失败或超 2 秒时回退"></div>
+                <input type="text" id="dnsFallback" onchange="perform(this, '保存 DNS 中', saveDns)" placeholder="查询失败或超 2 秒时回退"></div>
               <div class="field"><label>对代理连接生效</label>
                 <label class="switch" style="height:36px"><input type="checkbox" id="dnsLocalProxy"
-                  onchange="saveDns()">use-local-host-item-for-proxy</label></div>
+                  onchange="perform(this, '保存 DNS 中', saveDns)">use-local-host-item-for-proxy</label></div>
             </div>
             <div class="dh-sub">
               <span>指定域名的 DNS / 固定解析</span>
@@ -1218,7 +1234,7 @@ body{background:radial-gradient(ellipse at 80% 0%,#dceaff,transparent 53%),linea
             <div class="field" style="margin-top:14px">
               <label>发布基地址（可选，填了才能预览上传后的完整链接）</label>
               <input type="text" id="expBase" placeholder="如 https://user.github.io/sr/"
-                onchange="saveExportBase(this.value)">
+                onchange="perform(this, '保存地址中', () => saveExportBase(this.value))">
             </div>
             <div id="expFiles" style="margin-top:6px"></div>
             <p class="dim dh-tip">
@@ -1261,7 +1277,7 @@ body{background:radial-gradient(ellipse at 80% 0%,#dceaff,transparent 53%),linea
   <div class="dlg-foot">
     <span class="spacer"></span>
     <button class="btn ghost" onclick="closeDlg('importDlg')">取消</button>
-    <button class="btn" onclick="doImport()">导入</button>
+    <button class="btn" onclick="perform(this, '导入中', doImport)">导入</button>
   </div>
 </dialog>
 
@@ -1302,7 +1318,7 @@ body{background:radial-gradient(ellipse at 80% 0%,#dceaff,transparent 53%),linea
   <div class="dlg-foot">
     <button class="btn ghost" id="gvMembersBtn" onclick="gvMembers()">节点</button>
     <button class="btn ghost" id="gvEdit" onclick="gvEdit()">编辑</button>
-    <button class="btn ghost" id="gvDel" onclick="gvDel()" style="color:var(--danger)">删除</button>
+    <button class="btn ghost" id="gvDel" onclick="perform(this, '删除分组中', gvDel)" style="color:var(--danger)">删除</button>
     <span class="spacer"></span>
     <button class="btn" onclick="closeDlg('groupViewDlg')">关闭</button>
   </div>
@@ -1341,7 +1357,7 @@ body{background:radial-gradient(ellipse at 80% 0%,#dceaff,transparent 53%),linea
     <button class="btn ghost sm" onclick="selectAllMembers()">全选</button>
     <button class="btn ghost sm" onclick="clearMembers()">清空</button>
     <button class="btn ghost" onclick="closeDlg('memberDlg')">取消</button>
-    <button class="btn" onclick="saveMembers()">保存节点</button>
+    <button class="btn" onclick="perform(this, '保存节点中', saveMembers)">保存节点</button>
   </div>
 </dialog>
 
@@ -1351,31 +1367,31 @@ body{background:radial-gradient(ellipse at 80% 0%,#dceaff,transparent 53%),linea
     <p>自动测速与访问保护</p></div>
   <div class="dlg-body">
     <div class="field">
-      <label class="switch"><input type="checkbox" id="autoHealth" onchange="saveSettings()">自动测速</label>
+      <label class="switch"><input type="checkbox" id="autoHealth" onchange="perform(this, '保存设置中', saveSettings)">自动测速</label>
       <span class="suffix" style="margin-left:10px">
         <span>间隔</span>
-        <input type="number" id="healthInterval" min="1" style="width:70px" onchange="saveSettings()">
+        <input type="number" id="healthInterval" min="1" style="width:70px" onchange="perform(this, '保存设置中', saveSettings)">
         <span>分钟</span>
       </span>
     </div>
     <div class="field">
       <label for="deepTimeout">真实测速超时</label>
       <span class="suffix">
-        <input type="number" id="deepTimeout" min="3" max="30" step="1" style="width:70px" onchange="saveSettings()">
+        <input type="number" id="deepTimeout" min="3" max="30" step="1" style="width:70px" onchange="perform(this, '保存设置中', saveSettings)">
         <span>秒（3–30）</span>
       </span>
     </div>
     <div class="field">
       <label class="switch" title="关闭后不显示登录页，打开页面直接进入（适合仅本机使用）">
-        <input type="checkbox" id="requireLogin" onchange="onRequireLoginChange()">登录密码</label>
-      <button class="btn ghost sm" id="btnChangePw" style="display:none;margin-left:10px" onclick="changePassword()">改密码</button>
+        <input type="checkbox" id="requireLogin" onchange="perform(this, '更新登录设置中', onRequireLoginChange)">登录密码</label>
+      <button class="btn ghost sm" id="btnChangePw" style="display:none;margin-left:10px" onclick="perform(this, '修改密码中', changePassword)">改密码</button>
     </div>
     <div class="field" style="border-top:1px solid var(--line);padding-top:12px">
       <label>代理网关</label>
       <span class="dim" id="gatewayStatus">状态读取中…</span>
       <div style="margin-top:8px;display:flex;gap:8px">
-        <button class="btn ghost sm" onclick="reloadGateway()">启动 / 重载</button>
-        <button class="btn ghost sm" onclick="stopGateway()">停止</button>
+        <button class="btn ghost sm" onclick="perform(this, '启动网关中', reloadGateway)">启动 / 重载</button>
+        <button class="btn ghost sm" onclick="perform(this, '停止网关中', stopGateway)">停止</button>
         <a class="btn ghost sm" href="/api/surge/gateway.conf" target="_blank">下载 Surge 配置</a>
       </div>
     </div>
@@ -1412,17 +1428,17 @@ body{background:radial-gradient(ellipse at 80% 0%,#dceaff,transparent 53%),linea
     <div class="field" style="border-top:1px solid var(--line);padding-top:12px">
       <label class="switch"><input type="checkbox" id="ng_socks" checked>为该分组提供 SOCKS5</label>
       <div class="npick" style="margin-top:8px">
-        <input type="text" id="ng_listen" value="127.0.0.1" placeholder="监听地址" style="width:145px">
+        <input type="text" id="ng_listen" placeholder="默认监听地址" style="width:145px">
         <input type="number" id="ng_port" min="1" max="65535" placeholder="自动端口" style="width:110px">
         <input type="number" id="ng_interval" min="10" placeholder="测速间隔秒" style="width:120px">
       </div>
-      <span class="dim">Surge 可使用该端口；监听 0.0.0.0 会暴露到局域网</span>
+      <span id="listenHint" class="dim">Surge 可使用该端口；监听 0.0.0.0 会暴露到局域网</span>
     </div>
   </div>
   <div class="dlg-foot">
     <span class="spacer"></span>
     <button class="btn ghost" onclick="closeDlg('groupDlg')">取消</button>
-    <button class="btn" id="groupSubmitBtn" onclick="addGroup()">创建分组</button>
+    <button class="btn" id="groupSubmitBtn" onclick="perform(this, '保存分组中', addGroup)">创建分组</button>
   </div>
 </dialog>
 
@@ -1446,7 +1462,7 @@ body{background:radial-gradient(ellipse at 80% 0%,#dceaff,transparent 53%),linea
   <div class="dlg-foot">
     <span class="spacer"></span>
     <button class="btn ghost" onclick="closeDlg('subDlg')">取消</button>
-    <button class="btn" id="s_save_btn" onclick="saveSub()">添加并抓取</button>
+    <button class="btn" id="s_save_btn" onclick="perform(this, '保存订阅中', saveSub)">添加并抓取</button>
   </div>
 </dialog>
 
@@ -1582,11 +1598,11 @@ body{background:radial-gradient(ellipse at 80% 0%,#dceaff,transparent 53%),linea
     <span class="dim" id="typeHint"></span>
     <span class="spacer"></span>
     <button class="btn ghost" onclick="closeDlg('nodeDlg')">取消</button>
-    <button class="btn" id="nodeSubmitBtn" onclick="addNode()">添加节点</button>
+    <button class="btn" id="nodeSubmitBtn" onclick="perform(this, '保存节点中', addNode)">添加节点</button>
   </div>
 </dialog>
 
-<div id="toast"></div>
+<div id="toast" role="status" aria-live="polite"></div>
 
 <script>
 const $ = id => document.getElementById(id);
@@ -1622,12 +1638,12 @@ const TAB_META = {
   publish: ['发布订阅', '点「导入」直达 Shadowrocket，或复制订阅链接手动添加；完整配置与参数收在下方高级选项'],
 };
 const HEAD_ACTIONS = {
-  nodes: [{label: '测速', fn: 'runSpeedTest()',
+  nodes: [{label: '测速', fn: "perform(this, '正在测速', runSpeedTest, 'speed')",
             title: '用内置 sing-box对每个节点做真实协议握手 + 代理请求，'
                  + '结论与客户端一致；内核不支持的协议自动降级为端口探测。80 个节点约需 40 秒'},
            {label: '添加订阅源', fn: 'openSubDlg()'},
-           {label: '刷新订阅', fn: 'refreshAllSubs()', ghost: true}],
-  groups: [{label: '测速', fn: 'runSpeedTest()',
+           {label: '刷新订阅', fn: "perform(this, '刷新订阅中', refreshAllSubs, 'refresh')", ghost: true}],
+  groups: [{label: '测速', fn: "perform(this, '正在测速', runSpeedTest, 'speed')",
             title: '对组内节点做一次真实协议测速，结果同步到节点池'},
            {label: '新建分组', fn: 'openGroupDlg()'}],
   rules: [{label: '新增规则', fn: 'openRuleDlg()'}],
@@ -1652,6 +1668,60 @@ const iconBtn = (icon, onclick, title, cls = '') =>
   `<button class="btn ghost sm icon ${cls}" onclick="${onclick}" title="${title}" aria-label="${title}">${SVG[icon]}</button>`;
 
 /* ---------------- utils ---------------- */
+const runningActions = new Set();
+async function perform(control, label, task, key = control) {
+  if (runningActions.has(key)) return toast('操作进行中，请稍候', false);
+  runningActions.add(key);
+  const button = control?.matches('button') ? control : null;
+  if (control && !button) control.disabled = true;
+  const original = button && [...button.childNodes];
+  const width = button?.style.minWidth;
+  const start = performance.now();
+  const notice = document.createElement('div');
+  notice.className = 'toast pending';
+  const update = () => {
+    const seconds = Math.floor((performance.now() - start) / 1000);
+    notice.textContent = label + (seconds >= 2 ? ' · ' + seconds + ' 秒' : '…');
+  };
+  let clock;
+  const timer = setTimeout(() => {
+    update();
+    $('toast').append(notice);
+    raiseToast();
+    clock = setInterval(update, 1000);
+  }, 450);
+  try {
+    control?.setAttribute('aria-busy','true');
+    if (button) {
+      const w = button.getBoundingClientRect().width;
+      button.style.minWidth = w + 'px';
+      button.disabled = true;
+      button.dataset.working = '';
+      const indicator = document.createElement('span');
+      indicator.className = 'action-label';
+      indicator.setAttribute('aria-label',label);
+      if (!button.classList.contains('icon') && w >= 100)
+        indicator.textContent = label.length <= 4 ? label : '处理中';
+      button.replaceChildren(indicator);
+    }
+    await task();
+  } catch (err) {
+    toast(err?.error || '操作未完成，请检查连接后重试', false);
+  } finally {
+    clearTimeout(timer);
+    clearInterval(clock);
+    notice.remove();
+    runningActions.delete(key);
+    control?.removeAttribute('aria-busy');
+    if (control && !button) control.disabled = false;
+    if (button) {
+      button.replaceChildren(...original);
+      button.style.minWidth = width;
+      delete button.dataset.working;
+      button.disabled = false;
+    }
+  }
+}
 function toast(msg, ok = true) {
   const el = document.createElement('div');
   el.className = 'toast' + (ok ? '' : ' err');
@@ -1678,7 +1748,7 @@ async function api(path, opts = {}) {
     ...opts,
     body: opts.body ? JSON.stringify(opts.body) : undefined
   });
-  const data = await res.json().catch(() => ({}));
+  const data = await res.json().catch(() => { throw {error: '服务器响应异常，请稍后重试'}; });
   if (!res.ok) {
     if (data.need_setup || data.need_login) throw {auth: true, ...data};
     throw data;
@@ -1784,7 +1854,7 @@ async function checkStatus() {
     if (!state.authEnabled) return enterMain();      // 已关闭登录：直接进主界面
     if (s.need_setup) return showAuth('初始化', '首次使用，请设置管理密码');
     if (!s.logged_in) return showAuth('登录', '输入管理密码进入配置中心');
-    enterMain();
+    return enterMain();
   } catch (e) {
     // 区分「需要登录」（后端明确拒绝）与「后端根本连不上」——后者不该弹密码框
     if (e && e.auth) return showAuth('登录', '输入管理密码进入配置中心');
@@ -1826,7 +1896,7 @@ async function authSubmit() {
   try {
     const isSetup = $('authTitle').textContent === '初始化';
     await api(isSetup ? '/api/setup' : '/api/login', {method: 'POST', body: {password}});
-    enterMain();
+    return enterMain();
   } catch (e) {
     if (e && e.auth === undefined && !e.error) return showAuthOffline();   // 网络层失败
     toast(e.error || '密码错误', false);
@@ -1837,7 +1907,7 @@ function enterMain() {
   $('authView').style.display = 'none';
   $('mainView').style.display = 'flex';
   $('btnLogout').style.display = state.authEnabled ? '' : 'none';   // 关闭登录时不显示退出
-  loadAll();
+  return perform(null, '加载配置中', loadAll, 'loadAll');
 }
 
 /* ---------------- tabs ---------------- */
@@ -1854,9 +1924,9 @@ function switchTab(name) {
   $('pageDesc').textContent = TAB_META[name][1];
   $('headActions').innerHTML = (HEAD_ACTIONS[name] || []).map(a =>
     `<button class="btn ${a.ghost ? 'ghost' : ''}"${a.id ? ` id="${a.id}"` : ''}${a.title ? ` title="${esc(a.title)}"` : ''} onclick="${a.fn}">${a.label}</button>`).join('');
-  if (name === 'publish') loadPublish();
+  if (name === 'publish') perform(null, '加载订阅中', loadPublish, 'publish');
   if (name === 'nodes') renderNodeTable();
-  if (name === 'groups') loadGroups();
+  if (name === 'groups') perform(null, '更新分组中', loadGroups, 'groups');
   // 分组有变动时，刷新规则表单「动作」下拉里的策略组选项（不含未保存的表单改动就跳过）
   if (name === 'rules') {
     const sig = (state.groups || []).map(g => g.name).join('|');
@@ -1878,8 +1948,7 @@ async function loadAll() {
   $('ng_strategy').innerHTML = meta.strategies.map(s =>
     `<option value="${s.key}">${s.name} — ${s.desc}</option>`).join('');
   onTypeChange();
-  await loadSubs();
-  await loadGroups();     // 先拿到分组，规则表单的「动作」下拉才能列出策略组
+  await Promise.all([loadSubs(), loadGroups()]);     // 先拿到分组，规则表单的「动作」下拉才能列出策略组
   await Promise.all([loadNodes(), loadRules(), loadSettings(), loadPublish()]);
   renderGroupSelectors();
   let initialTab = location.hash.replace(/^#/, '');
@@ -1986,9 +2055,9 @@ function renderNodeTable() {
           <span class="lat ${p.cls}">${esc(p.text)}</span></div>
         <div class="ncard-s"><span class="dim">${esc(nodeTypeLabel(n.type))}</span>
           <span class="nops">
-            ${iconBtn('test', `testNode('${n.id}')`, '单独测速')}
+            ${iconBtn('test', `perform(this, '节点测速中', () => testNode('${n.id}'), 'speed')`, '单独测速')}
             ${iconBtn('edit', `openEditNode('${n.id}')`, '修改节点')}
-            ${n.source === 'custom' ? iconBtn('trash', `delNode('${n.id}')`, '删除节点') : ''}
+            ${n.source === 'custom' ? iconBtn('trash', `perform(this, '删除节点中', () => delNode('${n.id}'))`, '删除节点') : ''}
           </span></div>
       </div>`;
     }).join('');
@@ -2002,10 +2071,10 @@ function renderNodeTable() {
         ${sub ? `<span class="nsurl" data-url="${esc(sub.url)}" title="${esc(sub.url)} — 点击复制完整地址"
           onclick="event.stopPropagation(); copyText(this.dataset.url)">${esc(sub.url)}</span>` : ''}
         <span class="nsops" onclick="event.stopPropagation()">
-          ${sub ? iconBtn('test', `testSource('${src}', this)`, '测速该订阅下全部节点') : ''}
-          ${iconBtn('refresh', `refreshSub('${src}', this)`, '刷新该订阅')}
+          ${sub ? iconBtn('test', `perform(this, '订阅测速中', () => testSource('${src}'), 'speed')`, '测速该订阅下全部节点') : ''}
+          ${iconBtn('refresh', `perform(this, '刷新订阅中', () => refreshSub('${src}'), 'refresh')`, '刷新该订阅')}
           ${iconBtn('edit', `openSubDlg('${src}')`, '编辑订阅源（改地址 / 名称 / 归组）')}
-          ${iconBtn('trash', `delSub('${src}')`, '删除该订阅（连同其节点）')}
+          ${iconBtn('trash', `perform(this, '删除订阅中', () => delSub('${src}'))`, '删除该订阅（连同其节点）')}
         </span>`; })()}
       </div>
       ${isCol ? '' : (nodes.length ? `<div class="ngrid">${cards}</div>` : `<div class="nsec-empty"><span>${sub?.error ? '当前没有已保存节点' : '该订阅尚未获取节点'}</span><span class="empty-status">${sub?.error ? '最近一次抓取失败' : '可刷新订阅获取节点'}</span></div>`)}
@@ -2247,7 +2316,7 @@ async function saveSub() {
       closeDlg('subDlg');
       state.editingSub = null;
       toast(r.url_changed ? `订阅已更新 · ${r.node_count} 个节点` : '订阅已保存');
-      await loadSubs(); await loadGroups(); await loadNodes(); await loadPublish();
+      await Promise.all([loadSubs(), loadGroups(), loadNodes(), loadPublish()]);
       renderGroupSelectors();
     } catch (e) { toast(e.error || '保存失败', false); }
     return;
@@ -2285,8 +2354,7 @@ function openSubDlg(subId) {
   $('subDlg').showModal();
   setTimeout(() => $('s_url').focus(), 30);
 }
-async function refreshSub(id, btn) {
-  if (btn) { btn.classList.add('spinning'); btn.disabled = true; }
+async function refreshSub(id) {
   try {
     const r = await api(`/api/subs/${id}/refresh`, {method: 'POST'});
     toast(`抓取成功：${r.node_count} 个节点`);
@@ -2295,16 +2363,12 @@ async function refreshSub(id, btn) {
     toast(e.error || '刷新失败，已保留原节点', false);
     await Promise.all([loadSubs(), loadNodes(), loadGroups(), loadPublish()]);
   }
-  if (btn) { btn.classList.remove('spinning'); btn.disabled = false; }
 }
-async function testSource(sourceId, btn) {
-  if (btn) { btn.classList.add('spinning'); btn.disabled = true; }
+async function testSource(sourceId) {
   const nodes = state.nodes.filter(n => n.source === sourceId);
   if (!nodes.length) {
-    if (btn) { btn.classList.remove('spinning'); btn.disabled = false; }
     return toast('该订阅当前没有节点', false);
   }
-  toast(`正在测速该订阅的 ${nodes.length} 个节点…`);
   try {
     const r = await api('/api/health/deep', {method: 'POST', body: {source_id: sourceId}});
     const byId = Object.fromEntries((r.results || []).map(x => [x.id, x]));
@@ -2312,16 +2376,14 @@ async function testSource(sourceId, btn) {
     renderNodeTable(); await loadGroups();
     toast(`测速完成：${r.alive} 个可用 / ${r.dead} 个不可用`);
   } catch (e) { toast(e.error || '测速失败', false); }
-  finally { if (btn) { btn.classList.remove('spinning'); btn.disabled = false; } }
 }
 async function refreshAllSubs() {
   if (!state.subs.length) return toast('暂无订阅源', false);
-  toast('正在刷新全部订阅…');
   try {
     const r = await api('/api/subs/refresh_all', {method: 'POST'});
     const ok = r.summary.filter(x => x.ok).length;
     const total = r.summary.reduce((a, x) => a + x.nodes, 0);
-    toast(`完成：${ok}/${r.summary.length} 个订阅刷新成功，共 ${total} 个节点`);
+    toast(`完成：${ok}/${r.summary.length} 个订阅刷新成功，共 ${total} 个节点`, ok === r.summary.length);
     await Promise.all([loadSubs(), loadNodes(), loadGroups(), loadPublish()]);
   } catch (e) { toast(e.error || '刷新失败', false); }
 }
@@ -2333,13 +2395,16 @@ async function delSub(id) {
 
 /* ---------------- groups ---------------- */
 setInterval(() => {
-  if (!document.hidden && location.hash === '#groups' && !document.querySelector('dialog[open],.node-picker.open') && state.groups.length)
+  if (!runningActions.size && !document.hidden && location.hash === '#groups' && !document.querySelector('dialog[open],.node-picker.open') && state.groups.length)
     loadGroups().catch(() => {});
 }, 15000);
 async function loadGroups() {
   const d = await api('/api/groups');
   state.groups = d.groups;
   state.strategies = d.strategies;
+  $('ng_listen').hidden = !!d.managed_listen;
+  $('ng_listen').disabled = !!d.managed_listen;
+  $('listenHint').hidden = !!d.managed_listen;
   const tested = state.groups.reduce((a, g) => Math.max(a, g.tested_count || 0), 0);
   state.groupTested = tested;
   renderGroups();
@@ -2373,7 +2438,8 @@ function toggleNodePicker(gid) {
 function chooseNode(gid, nodeId) {
   const picker = document.querySelector(`.node-picker[data-gid="${CSS.escape(gid)}"]`);
   if (picker) picker.classList.remove('open');
-  setActiveNode(gid, nodeId);
+  perform(picker.querySelector('.node-picker-trigger'), '切换节点中',
+    () => setActiveNode(gid, nodeId), 'switch-' + gid);
 }
 document.addEventListener('click', e => {
   if (!e.target.closest('.node-picker')) document.querySelectorAll('.node-picker.open').forEach(el => el.classList.remove('open'));
@@ -2423,7 +2489,7 @@ function renderGroups() {
         <span class="nops" onclick="event.stopPropagation()">
           ${iconBtn('users', `openMembers('${g.id}')`, '手动挑选分组节点')}
           ${g.is_default ? '' : iconBtn('edit', `openGroupDlg('${g.id}')`, '编辑分组')
-            + iconBtn('trash', `delGroup('${g.id}')`, '删除分组', 'danger')}
+            + iconBtn('trash', `perform(this, '删除分组中', () => delGroup('${g.id}'))`, '删除分组', 'danger')}
         </span></div>
       <div class="ncard-s" style="margin-top:7px">
         <span class="dim${socksLive ? '' : ' bad'}">${socksHint}</span>
@@ -2521,7 +2587,7 @@ function openGroupDlg(gid) {
     $('ng_name').value = '';
     $('ng_strategy').value = (state.strategies[0] || {}).key || '';
     $('ng_socks').checked = true;
-    $('ng_listen').value = '127.0.0.1';
+    $('ng_listen').value = '';
     $('ng_port').value = '';
     $('ng_interval').value = '';
     state.newMembers = [];
@@ -2539,7 +2605,7 @@ async function addGroup() {
   const auto_sources = [...$('ng_sources').querySelectorAll('.src-chip.on')].map(b => b.dataset.id);
   const body = {name, strategy: $('ng_strategy').value,
     members: state.newMembers || [], auto_sources,
-    socks5_enabled: $('ng_socks').checked, socks5_listen: $('ng_listen').value.trim(),
+    socks5_enabled: $('ng_socks').checked, socks5_listen: $('ng_listen').disabled ? undefined : $('ng_listen').value.trim(),
     socks5_port: parseInt($('ng_port').value || '0', 10),
     interval: parseInt($('ng_interval').value || '0', 10)};
   try {
@@ -2554,14 +2620,14 @@ async function addGroup() {
     state.editingGroupDlg = null;
     $('ng_name').value = '';
     state.newMembers = []; updateNewMemberNote();
-    await loadGroups(); await loadPublish(); loadSubs(); renderGroupSelectors();
+    await Promise.all([loadGroups(), loadPublish(), loadSubs()]); renderGroupSelectors();
   } catch (e) { toast(e.error || '保存失败', false); }
 }
 async function updateGroup(gid, payload) {
   try {
     await api('/api/groups/' + gid, {method: 'PUT', body: payload});
     toast('已保存');
-    await loadGroups(); await loadPublish();
+    await Promise.all([loadGroups(), loadPublish()]);
   } catch (e) { toast(e.error || '保存失败', false); loadGroups(); }
 }
 async function toggleAutoSource(gid, sid, checked) {
@@ -2728,7 +2794,7 @@ async function saveMembers() {
       await api('/api/groups/' + state.editingGroup, {method: 'PUT', body: {members: ids}});
       closeDlg('memberDlg');
       toast(`已保存 ${ids.length} 个分组节点`);
-      await loadGroups(); await loadPublish();
+      await Promise.all([loadGroups(), loadPublish()]);
     } catch (e) {
       toast(e.error || '节点保存失败', false);
     }
@@ -2753,10 +2819,6 @@ async function previewGroup(gid) {
 /* ---------------- health / settings ---------------- */
 /* 唯一测速入口：sing-box真实协议握手 + 代理请求；不支持协议回退端口探测 */
 async function runSpeedTest() {
-  const btns = [$('btnCheck'), ...document.querySelectorAll('.head-actions .btn')]
-    .filter(b => b && b.textContent.includes('测速'));
-  btns.forEach(b => { b._t = b.innerHTML; b.innerHTML = '测速中…'; b.disabled = true; });
-  toast('测速进行中：通过节点请求测速地址…');
   try {
     const r = await api('/api/health/deep', {method: 'POST', body: {}});
     const extra = [];
@@ -2764,9 +2826,8 @@ async function runSpeedTest() {
     if (r.port_only) extra.push(`${r.port_only} 个仅端口验证`);
     toast(`测速完成：${r.alive} 个可用 / ${r.dead} 个不可用` +
       (extra.length ? ` / ${extra.join(' / ')}` : ''));
-    await loadNodes(); await loadGroups(); await loadPublish();
+    await Promise.all([loadNodes(), loadGroups(), loadPublish()]);
   } catch (e) { toast(e.error || '测速失败', false); }
-  btns.forEach(b => { if (b._t) b.innerHTML = b._t; b.disabled = false; });
 }
 /* 设置弹框：自动测速 / 登录密码 */
 async function loadGatewayStatus() {
@@ -3354,6 +3415,7 @@ async function rotateToken() {
 }
 async function openPreview(url, title) {
   const res = await fetch(url);
+  if (!res.ok) throw {error: '预览加载失败'};
   const text = await res.text();
   $('previewTitle').textContent = `订阅内容预览 · ${title}`;
   $('previewText').value = text || '（暂无节点）';

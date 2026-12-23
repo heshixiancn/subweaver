@@ -9,7 +9,7 @@ COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
 # 应用代码（数据不入镜像，走 /app/data 卷）
-COPY app.py protocols.py db.py gateway.py ./
+COPY app.py protocols.py db.py relational.py gateway.py ./
 COPY static ./static
 
 # 非 root 运行

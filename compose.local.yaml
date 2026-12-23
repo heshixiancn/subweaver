@@ -1,0 +1,15 @@
+services:
+  subweaver:
+    build: .
+    image: subweaver:local
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      MYSQL_HOST: "${LOCAL_MYSQL_HOST:-${LAN_IP:?Set LOCAL_MYSQL_HOST or LAN_IP}}"
+      SS_SOCKS_ADVERTISE: 127.0.0.1
+      SS_OUTPUT_DIR: /tmp/subweaver-output
+      TZ: Asia/Shanghai
+    ports:
+      - "127.0.0.1:5017:5017"
+      - "127.0.0.1:18080-18089:18080-18089/tcp"
+      - "127.0.0.1:18080-18089:18080-18089/udp"
