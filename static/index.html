@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-<title>shadowrocket config</title>
+<title>SubWeaver</title>
 <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
 <meta name="theme-color" content="#141922">
 <style>
@@ -895,6 +895,19 @@ textarea{padding:13px 14px;border-radius:11px}
 .active-node-row .group-node-select{margin-top:2px;background:rgba(255,255,255,.78);height:42px;font-size:12.5px}
 @media(max-width:1120px){.ggrid{grid-template-columns:repeat(2,minmax(280px,1fr))}}
 @media(max-width:760px){.ggrid{grid-template-columns:1fr;gap:12px}.gcard{min-height:190px;padding:16px}}
+
+body{background:radial-gradient(ellipse at 80% 0%,#dceaff,transparent 53%),linear-gradient(125deg,#f6f7fc,#edf4fa 65%,#eae8fa);background-attachment:fixed}
+.ggrid{grid-template-columns:repeat(auto-fill,minmax(min(100%,330px),1fr));gap:18px}
+.gcard{min-width:0;background:rgba(255,255,255,.84);border:1px solid white;border-radius:22px;box-shadow:0 8px 26px #2839650b;padding:20px}
+.gcard .ncard-t .nname{font-size:18px;letter-spacing:-.3px}
+.gcard .ncard-t .lat{padding:4px 10px;border-radius:20px;background:#edf5f5}
+.gcard .active-node-row{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:12px;align-items:center;white-space:nowrap}
+.active-node-row .active-node-current{overflow:hidden;text-overflow:ellipsis;min-width:0}
+.active-node-row .node-picker{grid-column:1/-1}
+.node-picker-trigger,.node-picker-option{min-height:44px;font-size:14px}
+.node-picker-trigger{background:#edf4ff;color:#135caf;font-weight:600;border:none}
+.node-picker-lat,.group-node-lat{margin-left:auto;text-align:right;white-space:nowrap}
+@media(max-width:760px){.gcard{padding:16px}.ggrid{gap:12px}.node-picker.open .node-picker-menu{position:relative;top:4px;max-height:42dvh;box-shadow:none}}
 </style>
 </head>
 <body>
@@ -933,7 +946,7 @@ textarea{padding:13px 14px;border-radius:11px}
           </g>
         </svg>
       </div>
-      <div class="brand-text"><b>shadowrocket config</b><span>订阅与分组管理</span></div>
+      <div class="brand-text"><b>SubWeaver</b><span>订阅与分组管理</span></div>
     </div>
     <button class="side-toggle" id="sideToggle" onclick="toggleSide()" title="折叠侧栏"
       aria-controls="mainView" aria-expanded="true">
@@ -1119,7 +1132,7 @@ textarea{padding:13px 14px;border-radius:11px}
       <div class="card" style="margin-top:14px">
         <div class="card-head">
           <h2>Surge 中转</h2>
-          <span class="hint">导入后使用本机 mihomo SOCKS5 分组；适合 Surge 作为主力客户端</span>
+          <span class="hint">导入后使用本机 SOCKS5 分组；适合 Surge 作为主力客户端</span>
         </div>
         <div class="card-body">
           <div class="prow">
@@ -1358,11 +1371,11 @@ textarea{padding:13px 14px;border-radius:11px}
       <button class="btn ghost sm" id="btnChangePw" style="display:none;margin-left:10px" onclick="changePassword()">改密码</button>
     </div>
     <div class="field" style="border-top:1px solid var(--line);padding-top:12px">
-      <label>mihomo 网关</label>
-      <span class="dim" id="mihomoStatus">状态读取中…</span>
+      <label>代理网关</label>
+      <span class="dim" id="gatewayStatus">状态读取中…</span>
       <div style="margin-top:8px;display:flex;gap:8px">
-        <button class="btn ghost sm" onclick="reloadMihomo()">启动 / 重载</button>
-        <button class="btn ghost sm" onclick="stopMihomo()">停止</button>
+        <button class="btn ghost sm" onclick="reloadGateway()">启动 / 重载</button>
+        <button class="btn ghost sm" onclick="stopGateway()">停止</button>
         <a class="btn ghost sm" href="/api/surge/gateway.conf" target="_blank">下载 Surge 配置</a>
       </div>
     </div>
@@ -1397,7 +1410,7 @@ textarea{padding:13px 14px;border-radius:11px}
       <div class="src-chips" id="ng_sources"></div>
     </div>
     <div class="field" style="border-top:1px solid var(--line);padding-top:12px">
-      <label class="switch"><input type="checkbox" id="ng_socks" checked>为该分组提供 mihomo SOCKS5</label>
+      <label class="switch"><input type="checkbox" id="ng_socks" checked>为该分组提供 SOCKS5</label>
       <div class="npick" style="margin-top:8px">
         <input type="text" id="ng_listen" value="127.0.0.1" placeholder="监听地址" style="width:145px">
         <input type="number" id="ng_port" min="1" max="65535" placeholder="自动端口" style="width:110px">
@@ -1610,7 +1623,7 @@ const TAB_META = {
 };
 const HEAD_ACTIONS = {
   nodes: [{label: '测速', fn: 'runSpeedTest()',
-            title: '用内置 mihomo 内核对每个节点做真实协议握手 + 代理请求，'
+            title: '用内置 sing-box对每个节点做真实协议握手 + 代理请求，'
                  + '结论与客户端一致；内核不支持的协议自动降级为端口探测。80 个节点约需 40 秒'},
            {label: '添加订阅源', fn: 'openSubDlg()'},
            {label: '刷新订阅', fn: 'refreshAllSubs()', ghost: true}],
@@ -1747,7 +1760,7 @@ const PROBE_TIP = {
   warn: '可用，但只验证了端口可达：该协议内核不支持端到端验证',
   line: '尚未测速',
   portOnly: '端口可达：该协议内核不支持端到端验证，实际可用性建议在客户端确认',
-  deep: '可用：mihomo 内核真实协议握手并走代理请求成功，延迟为真实值',
+  deep: '可用：sing-box真实协议握手并走代理请求成功，延迟为真实值',
 };
 /* 分组健康摘要：Surge 式纯文本，无色块徽章 */
 function groupHealthPill(g) {
@@ -2319,6 +2332,10 @@ async function delSub(id) {
 }
 
 /* ---------------- groups ---------------- */
+setInterval(() => {
+  if (!document.hidden && location.hash === '#groups' && !document.querySelector('dialog[open],.node-picker.open') && state.groups.length)
+    loadGroups().catch(() => {});
+}, 15000);
 async function loadGroups() {
   const d = await api('/api/groups');
   state.groups = d.groups;
@@ -2362,15 +2379,7 @@ document.addEventListener('click', e => {
   if (!e.target.closest('.node-picker')) document.querySelectorAll('.node-picker.open').forEach(el => el.classList.remove('open'));
 });
 function effectiveGroupNode(g, nodes) {
-  if (!nodes.length) return null;
-  const selected = nodes.find(n => n.id === g.active_node);
-  if (selected) return selected;
-  // 自动策略没有持久化的 active_node；用最近一次真实测速结果展示当前候选。
-  return [...nodes].sort((a, b) => {
-    if (a.alive === true && b.alive !== true) return -1;
-    if (a.alive !== true && b.alive === true) return 1;
-    return (a.latency_ms ?? 999999) - (b.latency_ms ?? 999999);
-  })[0];
+  return nodes.find(n => n.id === g.current_node) || null;
 }
 const CHEV = '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>';
 const TICK = '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg>';
@@ -2378,7 +2387,7 @@ function renderGroups() {
   const box = $('groupList');
   const autoTotal = state.groups.filter(g => (g.auto_sources || []).length).length;
   $('groupCountNote').textContent = state.groups.length
-    ? `${state.groups.length} 个分组 · ${autoTotal} 个挂了订阅源自动归组`
+    ? `${state.groups.length} 个分组 · ${autoTotal} 个自动归组`
     : '';
   if (!state.groups.length) {
     box.innerHTML = '';
@@ -2401,11 +2410,11 @@ function renderGroups() {
     const currentNode = effectiveGroupNode(g, nodes);
     const currentLabel = currentNode
       ? `${currentNode.name} · ${nodeLatencyLabel(currentNode)}`
-      : '暂无可用节点';
+      : '等待网关选择';
     const socksHint = g.socks5_enabled === false ? 'SOCKS5 未启用'
       : (!nodes.length
         ? `SOCKS5 未生成 · 分组没有节点${g.member_dangling ? `（${g.member_dangling} 个成员已失效，订阅刷新后节点 ID 变了）` : ''}`
-        : (socksLive ? 'SOCKS5 · ' + esc(socksAddress) : 'SOCKS5 · mihomo 未启动'));
+        : (socksLive ? 'SOCKS5 · ' + esc(socksAddress) : 'SOCKS5 · 网关未就绪'));
     return `<div class="gcard" onclick="openGroupView('${g.id}')"
         title="查看分组 · ${esc(g.name)}">
       <div class="ncard-t"><span class="nname">${esc(g.name)}</span>
@@ -2421,15 +2430,15 @@ function renderGroups() {
         ${socksLive ? `<button class="btn ghost sm" data-addr="socks5://${esc(socksAddress)}" onclick="event.stopPropagation();copyGroupSocks(this)">复制</button>` : ''}
       </div>
       ${nodes.length ? `<div class="ncard-s active-node-row" onclick="event.stopPropagation()">
-        <span class="dim">当前使用${g.strategy === 'manual' ? '' : ' · 自动策略'}</span>
-        <span class="active-node-current" title="最近一次测速结果">${esc(currentNode ? currentNode.name : '暂无可用节点')}</span>
+        <span class="dim">当前出口</span>
+        <span class="active-node-current" title="网关实际选择">${esc(currentNode ? currentNode.name : '等待网关选择')}</span>
         <span class="group-node-lat ${nodeLatencyClass(currentNode || {})}">${esc(currentNode ? nodeLatencyLabel(currentNode) : '—')}</span>
         <div class="node-picker" data-gid="${esc(g.id)}" onclick="event.stopPropagation()">
           <button class="node-picker-trigger" type="button" onclick="event.preventDefault(); event.stopPropagation(); toggleNodePicker('${g.id}')">
-            <span>${g.strategy === 'manual' ? '自动使用首个节点' : '由策略自动选择'}</span><span>⌄</span>
+            <span>${g.active_node ? "手动指定" : g.strategy === 'manual' ? '按列表顺序' : '自动选择'}</span><span>⌄</span>
           </button>
           <div class="node-picker-menu">
-            <button class="node-picker-option${!g.active_node ? ' selected' : ''}" type="button" onclick="event.preventDefault(); event.stopPropagation(); chooseNode('${g.id}', '')"><span class="node-picker-name">${g.strategy === 'manual' ? '自动使用首个节点' : '由策略自动选择'}</span><span class="node-picker-lat" style="color:#8b8d98">—</span></button>
+            <button class="node-picker-option${!g.active_node ? ' selected' : ''}" type="button" onclick="event.preventDefault(); event.stopPropagation(); chooseNode('${g.id}', '')"><span class="node-picker-name">${g.strategy === 'manual' ? '按列表顺序' : '自动选择'}</span><span class="node-picker-lat" style="color:#8b8d98">—</span></button>
             ${nodes.map(n => `<button class="node-picker-option${g.active_node === n.id ? ' selected' : ''}" type="button" onclick="event.preventDefault(); event.stopPropagation(); chooseNode('${g.id}', '${esc(n.id)}')"><span class="node-picker-name">${esc(n.name)}</span><span class="node-picker-lat" style="color:${nodeLatencyColor(n)}">${esc(nodeLatencyLabel(n))}</span></button>`).join('')}
           </div>
         </div>
@@ -2442,11 +2451,11 @@ async function setActiveNode(gid, nodeId) {
   try {
     const g = state.groups.find(x => x.id === gid);
     const body = {active_node: nodeId};
-    if (g && g.strategy !== 'manual' && nodeId) body.strategy = 'manual';
+
     await api('/api/groups/' + gid, {method: 'PUT', body});
     if (g) g.active_node = nodeId;
-    if (g && body.strategy) g.strategy = body.strategy;
-    toast(nodeId ? (body.strategy ? '已切换为手动策略并设置当前节点' : '当前工作节点已切换') : '已恢复自动策略');
+
+    toast(nodeId ? '已指定节点' : '已恢复自动策略');
     await Promise.all([loadGroups(), loadPublish()]);
   } catch (e) { toast(e.error || '切换工作节点失败', false); }
 }
@@ -2742,12 +2751,12 @@ async function previewGroup(gid) {
 }
 
 /* ---------------- health / settings ---------------- */
-/* 唯一测速入口：mihomo 内核真实协议握手 + 代理请求；不支持协议回退端口探测 */
+/* 唯一测速入口：sing-box真实协议握手 + 代理请求；不支持协议回退端口探测 */
 async function runSpeedTest() {
   const btns = [$('btnCheck'), ...document.querySelectorAll('.head-actions .btn')]
     .filter(b => b && b.textContent.includes('测速'));
   btns.forEach(b => { b._t = b.innerHTML; b.innerHTML = '测速中…'; b.disabled = true; });
-  toast('测速进行中：内核逐节点真实握手，约需 40 秒…');
+  toast('测速进行中：通过节点请求测速地址…');
   try {
     const r = await api('/api/health/deep', {method: 'POST', body: {}});
     const extra = [];
@@ -2760,23 +2769,23 @@ async function runSpeedTest() {
   btns.forEach(b => { if (b._t) b.innerHTML = b._t; b.disabled = false; });
 }
 /* 设置弹框：自动测速 / 登录密码 */
-async function loadMihomoStatus() {
+async function loadGatewayStatus() {
   try {
-    const d = await api('/api/mihomo/status');
-    $('mihomoStatus').textContent = d.running ? `运行中（PID ${d.pid}）` : `未运行${d.last_error ? '：' + d.last_error : ''}`;
-    $('mihomoStatus').className = d.running ? 'ok' : 'dim';
+    const d = await api('/api/gateway/status');
+    $('gatewayStatus').textContent = d.running ? `运行中（PID ${d.pid}）` : `未运行${d.last_error ? '：' + d.last_error : ''}`;
+    $('gatewayStatus').className = d.running ? 'ok' : 'dim';
   } catch (e) {}
 }
-async function reloadMihomo() {
-  try { const d = await api('/api/mihomo/reload', {method:'POST', body:{}}); toast('mihomo 已启动并加载最新配置'); loadMihomoStatus(); }
-  catch (e) { toast(e.error || 'mihomo 启动失败', false); loadMihomoStatus(); }
+async function reloadGateway() {
+  try { const d = await api('/api/gateway/reload', {method:'POST', body:{}}); toast('网关已启动并加载最新配置'); loadGatewayStatus(); }
+  catch (e) { toast(e.error || '网关启动失败', false); loadGatewayStatus(); }
 }
-async function stopMihomo() {
-  try { await api('/api/mihomo/stop', {method:'POST', body:{}}); toast('mihomo 已停止'); loadMihomoStatus(); }
+async function stopGateway() {
+  try { await api('/api/gateway/stop', {method:'POST', body:{}}); toast('网关已停止'); loadGatewayStatus(); }
   catch (e) { toast(e.error || '停止失败', false); }
 }
 function openSettings() {
-  $('settingsDlg').showModal(); loadMihomoStatus();
+  $('settingsDlg').showModal(); loadGatewayStatus();
 }
 async function loadSettings() {  const d = await api('/api/settings');
   const settings = d.settings;

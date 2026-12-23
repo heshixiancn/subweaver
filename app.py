@@ -24,6 +24,7 @@ import re
 import secrets
 import socket
 import sys
+import signal
 import threading
 import time
 import urllib.parse
@@ -35,23 +36,14 @@ from flask import (Flask, abort, jsonify, request, send_file,
 
 import protocols
 import db as store_mod
-from mihomo_gateway import MihomoManager, build_config
+import gateway
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 # 数据目录：Docker 部署时挂卷到这里（SS_DATA_DIR），本地默认项目根目录
 DATA_DIR = os.environ.get("SS_DATA_DIR") or BASE
-# SQLite 主存储；旧版 data.json 仅用于一次性迁移
-DB_FILE = os.environ.get("SS_DB_FILE") or os.path.join(DATA_DIR, "shadowrocket.db")
-LEGACY_DATA_FILE = os.environ.get("SS_DATA_FILE") or os.path.join(DATA_DIR, "data.json")
 OUTPUT_DIR = os.environ.get("SS_OUTPUT_DIR") or os.path.join(DATA_DIR, "output")
-_store = store_mod.Store(DB_FILE)
-
-MIHOMO_DIR = os.path.join(OUTPUT_DIR, "mihomo")
-MIHOMO_API_PORT = int(os.environ.get("SS_MIHOMO_API_PORT", "9090"))
-_mihomo_binary = os.environ.get("SS_MIHOMO", "bin/mihomo")
-if not os.path.isabs(_mihomo_binary):
-    _mihomo_binary = os.path.join(BASE, _mihomo_binary)
-_mihomo = MihomoManager(_mihomo_binary, MIHOMO_DIR)
+_store = store_mod.Store()
+_gateway = gateway.Gateway()
 
 # 分组 SOCKS5 的默认监听地址。容器里必须用 SS_SOCKS_LISTEN=0.0.0.0：
 # Docker 的端口转发打到容器 IP，绑回环的话即使 -p 发布了端口，外面也连不进来。
@@ -192,12 +184,6 @@ DEFAULT_DATA = {
 # ---------------------------------------------------------------- data layer
 def load_data():
     with _lock:
-        if _store.is_empty() and os.path.exists(LEGACY_DATA_FILE):
-            # 一次性迁移：旧 data.json → SQLite，原文件改名保留为备份
-            counts = _store.migrate_from_json(LEGACY_DATA_FILE)
-            os.replace(LEGACY_DATA_FILE, LEGACY_DATA_FILE + ".migrated")
-            print(f"[db] 已从 data.json 迁移：{counts[0]} 节点 / "
-                  f"{counts[1]} 订阅 / {counts[2]} 分组 → {DB_FILE}", flush=True)
         data = _store.load_all()
         changed = False
         if not data.get("secret_key"):
@@ -265,7 +251,7 @@ def load_data():
         data["surge_rules"] = data.get("surge_rules") or DEFAULT_SURGE_RULES
         if not data.get("rules"):
             data["rules"] = DEFAULT_RULES
-        if changed or _store.is_empty():
+        if changed:
             save_data_obj(data)
         app.secret_key = data["secret_key"]
         return data
@@ -278,6 +264,23 @@ def save_data_obj(data):
 def save_data(data):
     with _lock:
         save_data_obj(data)
+
+        if _gateway.status()['running'] and not _gateway.sync(data,group_member_nodes):
+            raise GatewayError()
+
+
+class GatewayError(Exception):
+    pass
+
+
+@app.errorhandler(GatewayError)
+def gateway_error(exc):
+    return jsonify(error='已保存，网关应用失败，请检查设置'), 503
+
+
+@app.errorhandler(store_mod.Conflict)
+def conflict(exc):
+    return jsonify(error='配置已变化，请刷新后重试'), 409
 
 
 def serialize_subscription_write(fn):
@@ -539,243 +542,8 @@ def _client_host(listen):
     return listen
 
 
-# ------------------------------------------------- deep check（真实协议测速）
-# 用 mihomo 内核把节点池完整加载一遍（含 TLS/Reality/QUIC 真实握手），
-# 再通过它的 REST API 逐节点发起真实代理请求 —— 结果与客户端体验一致，
-# 不再受「TCP 探测摸不到 QUIC」的限制。
-import subprocess  # noqa: E402  (deep check 专用)
-
-MIHOMO_BIN = os.environ.get("SS_MIHOMO") or os.path.join(BASE, "bin", "mihomo")
-_FP_ALLOWED = {"chrome", "firefox", "safari", "ios", "android", "edge",
-               "360", "qq", "random"}
-_FP_FIX = {"safair": "safari"}
-
-
-def _free_port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-def _mihomo_net_opts(node, p):
-    net = node.get("network") or "tcp"
-    if net == "ws":
-        p["network"] = "ws"
-        opts = {"path": node.get("ws_path") or "/"}
-        if node.get("ws_host"):
-            opts["headers"] = {"Host": node["ws_host"]}
-        p["ws-opts"] = opts
-    elif net == "grpc":
-        p["network"] = "grpc"
-        p["grpc-opts"] = {"grpc-service-name": node.get("grpc_service") or ""}
-
-
-def node_to_mihomo(node):
-    """节点 dict → mihomo 代理配置 dict；不支持的协议（如 ssr）返回 None。"""
-    t = node.get("type")
-    name = node.get("name") or f"{node.get('server')}:{node.get('port')}"
-
-    def _alpn():
-        raw = node.get("alpn") or ""
-        return [x for x in re.split(r"[,，\s]+", raw) if x] or None
-
-    try:
-        if t == "ss":
-            p = {"name": name, "type": "ss", "server": node["server"],
-                 "port": int(node["port"]),
-                 "cipher": node.get("method") or "aes-128-gcm",
-                 "password": node.get("password") or "", "udp": True}
-            plugin = (node.get("plugin") or "").strip()
-            if plugin:
-                opts = {}
-                for item in (node.get("plugin_opts") or "").split(";"):
-                    item = item.strip()
-                    if not item:
-                        continue
-                    key, sep, value = item.partition("=")
-                    opts[key.strip()] = value.strip() if sep else True
-                if plugin == "obfs-local":
-                    plugin = "obfs"
-                if plugin == "obfs":
-                    mode = opts.pop("obfs", None)
-                    host = opts.pop("obfs-host", None)
-                    if mode:
-                        opts["mode"] = mode
-                    if host:
-                        opts["host"] = host
-                p["plugin"] = plugin
-                if opts:
-                    p["plugin-opts"] = opts
-            return p
-        if t == "vmess":
-            p = {"name": name, "type": "vmess", "server": node["server"],
-                 "port": int(node["port"]), "uuid": node.get("uuid", ""),
-                 "alterId": int(node.get("aid") or 0),
-                 "cipher": node.get("cipher") or "auto", "udp": True}
-            if node.get("tls"):
-                p["tls"] = True
-            if node.get("sni"):
-                p["servername"] = node["sni"]
-            if _alpn():
-                p["alpn"] = _alpn()
-            if node.get("insecure"):
-                p["skip-cert-verify"] = True
-            _mihomo_net_opts(node, p)
-            return p
-        if t == "vless":
-            p = {"name": name, "type": "vless", "server": node["server"],
-                 "port": int(node["port"]), "uuid": node.get("uuid", ""),
-                 "udp": True}
-            if node.get("tls") or node.get("reality"):
-                p["tls"] = True
-            if node.get("flow"):
-                p["flow"] = node["flow"]
-            if node.get("sni"):
-                p["servername"] = node["sni"]
-            if node.get("reality"):
-                ro = {"public-key": node.get("pbk", "")}
-                if node.get("sid"):
-                    ro["short-id"] = node["sid"]
-                p["reality-opts"] = ro
-            fp = _FP_FIX.get(node.get("fp") or "", node.get("fp") or "")
-            p["client-fingerprint"] = fp if fp in _FP_ALLOWED else "chrome"
-            if _alpn():
-                p["alpn"] = _alpn()
-            if node.get("insecure"):
-                p["skip-cert-verify"] = True
-            _mihomo_net_opts(node, p)
-            return p
-        if t == "trojan":
-            p = {"name": name, "type": "trojan", "server": node["server"],
-                 "port": int(node["port"]),
-                 "password": node.get("password") or "", "udp": True}
-            if node.get("sni"):
-                p["sni"] = node["sni"]
-            if _alpn():
-                p["alpn"] = _alpn()
-            if node.get("insecure"):
-                p["skip-cert-verify"] = True
-            _mihomo_net_opts(node, p)
-            return p
-        if t == "hysteria":
-            p = {"name": name, "type": "hysteria", "server": node["server"],
-                 "port": int(node["port"]),
-                 "auth-str": node.get("auth") or "",
-                 "up": int(node.get("up") or 100),
-                 "down": int(node.get("down") or 100)}
-            if node.get("sni"):
-                p["sni"] = node["sni"]
-            if _alpn():
-                p["alpn"] = _alpn()
-            if node.get("insecure"):
-                p["skip-cert-verify"] = True
-            return p
-        if t == "hysteria2":
-            p = {"name": name, "type": "hysteria2", "server": node["server"],
-                 "port": int(node["port"]),
-                 "password": node.get("password") or ""}
-            if node.get("obfs"):
-                p["obfs"] = "salamander"
-                if node.get("obfs_pw"):
-                    p["obfs-password"] = node["obfs_pw"]
-            if node.get("ports"):
-                p["ports"] = node["ports"]
-            if node.get("sni"):
-                p["sni"] = node["sni"]
-            if _alpn():
-                p["alpn"] = _alpn()
-            if node.get("insecure"):
-                p["skip-cert-verify"] = True
-            return p
-        if t == "tuic":
-            p = {"name": name, "type": "tuic", "server": node["server"],
-                 "port": int(node["port"]),
-                 "congestion-controller": node.get("congestion") or "bbr",
-                 "udp-relay-mode": node.get("udp_mode") or "native"}
-            if node.get("uuid"):
-                p["uuid"] = node["uuid"]
-            if node.get("password"):
-                p["password"] = node["password"]
-            if node.get("token"):
-                p["token"] = node["token"]
-            if node.get("sni"):
-                p["sni"] = node["sni"]
-            if _alpn():
-                p["alpn"] = _alpn()
-            if node.get("insecure"):
-                p["skip-cert-verify"] = True
-            return p
-        if t == "anytls":
-            p = {"name": name, "type": "anytls", "server": node["server"],
-                 "port": int(node["port"]),
-                 "password": node.get("password") or "", "udp": True}
-            if node.get("sni"):
-                p["sni"] = node["sni"]
-            if node.get("insecure"):
-                p["skip-cert-verify"] = True
-            return p
-        if t in ("socks5", "http"):
-            p = {"name": name, "type": t, "server": node["server"],
-                 "port": int(node["port"])}
-            if node.get("username"):
-                p["username"] = node["username"]
-            if node.get("password"):
-                p["password"] = node["password"]
-            if node.get("tls") or node.get("insecure"):
-                p["tls"] = True
-            if node.get("sni"):
-                p["sni"] = node["sni"]
-            return p
-        if t == "socks5-tls":
-            p = {"name": name, "type": "socks5", "server": node["server"],
-                 "port": int(node["port"]), "tls": True, "udp": True}
-            if node.get("username"):
-                p["username"] = node["username"]
-            if node.get("password"):
-                p["password"] = node["password"]
-            if node.get("sni"):
-                p["sni"] = node["sni"]
-            if node.get("insecure"):
-                p["skip-cert-verify"] = True
-            return p
-        if t == "snell":
-            return {"name": name, "type": "snell", "server": node["server"],
-                    "port": int(node["port"]), "psk": node.get("password") or "",
-                    "version": _to_int(node.get("version"), 4) or 4, "udp": True}
-        if t == "ssh":
-            p = {"name": name, "type": "ssh", "server": node["server"],
-                 "port": int(node["port"]),
-                 "username": node.get("username") or "root"}
-            if node.get("password"):
-                p["password"] = node["password"]
-            if node.get("privkey"):
-                p["private-key"] = node["privkey"]
-            if node.get("key_pass"):
-                p["private-key-passphrase"] = node["key_pass"]
-            return p
-        if t == "wireguard":
-            p = {"name": name, "type": "wireguard", "server": node["server"],
-                 "port": int(node["port"]),
-                 "ip": (node.get("wg_addr") or "172.16.0.2/32").split("/")[0],
-                 "private-key": node.get("wg_privkey", ""),
-                 "public-key": node.get("wg_pubkey", ""),
-                 "allowed-ips": [x for x in re.split(r"[,，\s]+",
-                                 node.get("wg_allowed") or "0.0.0.0/0") if x],
-                 "udp": True}
-            if node.get("wg_psk"):
-                p["pre-shared-key"] = node["wg_psk"]
-            if node.get("wg_mtu"):
-                p["mtu"] = _to_int(node["wg_mtu"], 1420) or 1420
-            return p
-    except Exception:
-        return None
-    return None    # ssr / brook / juicity / gost / http2 / http3 / 未知协议：仅做 TCP 存活检测
-
-
 def deep_check(node_ids=None):
-    """测速（唯一入口）：mihomo 加载节点池 → REST API 逐节点真实代理请求。
+    """测速（唯一入口）：经认证的本地入口按节点 ID 路由真实请求。
 
     结果写回：
       可用    alive=True,  probe='deep',       latency_ms=真实握手毫秒
@@ -791,49 +559,7 @@ def deep_check(node_ids=None):
         _DEEP_LOCK.release()
 
 
-def _port_fallback_check(node_ids=None):
-    """无 mihomo 内核（如 Docker 未内置）时的全部端口层探测。
-    如实标注 probe=ok/refused/dns/timeout/udp，不伪装成内核实测。"""
-    data = load_data()
-    targets = [n for n in data["nodes"] if node_ids is None or n["id"] in node_ids]
-    out, now = [], time.strftime("%Y-%m-%d %H:%M:%S")
-    if targets:
-        timeout = data.get("settings", {}).get("health_timeout", 3)
-        with concurrent.futures.ThreadPoolExecutor(max_workers=20) as ex:
-            futs = {ex.submit(check_node, n, timeout): n for n in targets}
-            for fut in concurrent.futures.as_completed(futs):
-                node = futs[fut]
-                try:
-                    state, latency = fut.result()
-                except Exception:
-                    state, latency = "error", None
-                node["probe"] = state
-                node["alive"] = (True if state == "ok"
-                                 else False if state in ("refused", "dns")
-                                 else None)
-                node.pop("probe_error", None)
-                node["latency_ms"] = latency
-                node["checked_at"] = now
-                out.append({"id": node["id"], "name": node["name"], "probe": state,
-                            "alive": node["alive"], "latency_ms": latency})
-    save_data(data)
-    regen_outputs(data)
-    alive = sum(1 for r in out if r["alive"] is True)
-    dead = sum(1 for r in out if r["alive"] is False)
-    port_only = sum(1 for r in out if r["probe"] == "ok")
-    states = {}
-    for r in out:
-        states[r["probe"]] = states.get(r["probe"], 0) + 1
-    return {"ok": True, "total": len(out), "alive": alive, "dead": dead,
-            "unknown": len(out) - alive - dead, "port_only": port_only,
-            "skipped": len(out), "states": states,
-            "state_labels": PROBE_STATES, "results": out}
-
-
 def _deep_check_locked(node_ids=None):
-    if not os.path.exists(MIHOMO_BIN):
-        # 无内核（如 Docker 部署未内置 mihomo）：全部走端口层探测
-        return _port_fallback_check(node_ids)
     data = load_data()
     targets = [n for n in data["nodes"] if node_ids is None or n["id"] in node_ids]
     if not targets:
@@ -841,95 +567,56 @@ def _deep_check_locked(node_ids=None):
                 "skipped": 0, "port_only": 0, "states": {}, "results": []}
     test_url = (data.get("settings", {}).get("sr_test_url")
                 or "http://www.gstatic.com/generate_204")
-    seen, proxies, name_by_id = {}, [], {}
+    name_by_id = {}
     fallback = []                                   # 内核不支持 → 端口层回退
+    if not _gateway.status()['running']:
+        return {"ok":False,"error":"请先启动网关"}
+    ports = {p['tag']:p['tag'] for p in _gateway.config['outbounds'] if p['tag'].startswith('n-')}
     for n in targets:
-        mp = node_to_mihomo(n)
+        mp = ports.get("n-"+n["id"])
         if not mp:
             fallback.append(n)
             continue
-        k = seen.get(mp["name"], 0)
-        seen[mp["name"]] = k + 1
-        if k:
-            mp["name"] = f"{mp['name']} #{k + 1}"
-        name_by_id[n["id"]] = mp["name"]
-        proxies.append(mp)
+        name_by_id[n["id"]] = mp
 
-    results, ready = {}, False
-    if proxies:
-        api_port = _free_port()
-        run_dir = os.path.join(OUTPUT_DIR, "mihomo-run")
-        os.makedirs(run_dir, exist_ok=True)
-        conf_path = os.path.join(run_dir, "deep-test.json")
-        with open(conf_path, "w", encoding="utf-8") as f:
-            json.dump({"mixed-port": 0,
-                       "external-controller": f"127.0.0.1:{api_port}",
-                       "mode": "global", "log-level": "silent", "ipv6": False,
-                       "proxies": proxies, "rules": []}, f, ensure_ascii=False)
 
-        proc = subprocess.Popen([MIHOMO_BIN, "-f", conf_path, "-d", run_dir],
-                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        sess = requests.Session()
-        sess.trust_env = False          # 绝不走系统代理访问本地内核
-        api = f"http://127.0.0.1:{api_port}"
+    results = {}
+    if name_by_id:
+        # 批量探测并发执行，单个慢节点不会串行拖延整批测速。
         try:
-            for _ in range(50):
-                if proc.poll() is not None:
-                    break
-                try:
-                    if sess.get(api + "/version", timeout=1).ok:
-                        ready = True
-                        break
-                except Exception:
-                    time.sleep(0.2)
-            if ready:
-                # 给跨境 TLS / Reality 握手留出时间；配置值限制在 3–30 秒。
-                # 批量探测并发执行，单个慢节点不会串行拖延整批测速。
-                try:
-                    configured_timeout = float(data.get("settings", {}).get("deep_timeout", 10))
-                except (TypeError, ValueError):
-                    configured_timeout = 10.0
-                probe_timeout = min(max(configured_timeout, 3.0), 30.0)
-                def probe_one(nid, name):
-                    try:
-                        r = sess.get(f"{api}/proxies/{urllib.parse.quote(name, safe='')}/delay",
-                                     params={"timeout": int(probe_timeout * 1000), "url": test_url},
-                                     timeout=probe_timeout + 2.0)
-                        if r.ok:
-                            return nid, int(r.json().get("delay") or 0), None
-                        try:
-                            detail = (r.json().get("message") or r.text or "").strip()
-                        except Exception:
-                            detail = (r.text or "").strip()
-                        return nid, None, detail[:240] or f"HTTP {r.status_code}"
-                    except requests.Timeout:
-                        return nid, None, "测速请求超时"
-                    except Exception as exc:
-                        return nid, None, str(exc)[:240] or "测速请求失败"
-
-                with concurrent.futures.ThreadPoolExecutor(max_workers=48) as ex:
-                    futs = [ex.submit(probe_one, n["id"], name_by_id[n["id"]])
-                            for n in targets if n["id"] in name_by_id]
-                    for fut in concurrent.futures.as_completed(futs):
-                        nid, delay, error = fut.result()
-                        results[nid] = delay
-                        if error:
-                            results[f"{nid}:error"] = error
-        finally:
-            proc.terminate()
+            configured_timeout = float(data.get("settings", {}).get("deep_timeout", 10))
+        except (TypeError, ValueError):
+            configured_timeout = 10.0
+        probe_timeout = min(max(configured_timeout, 3.0), 30.0)
+        def probe_one(nid, name):
             try:
-                proc.wait(timeout=3)
-            except Exception:
-                proc.kill()
-
+                proxy = f"socks5h://{name}:{gateway.PROBE_PASSWORD}@127.0.0.1:{gateway.PROBE_PORT}"
+                with requests.Session() as client:
+                    client.trust_env = False
+                    start = time.monotonic()
+                    with client.get(test_url,proxies={"http":proxy,"https":proxy},
+                                    stream=True,allow_redirects=False,timeout=probe_timeout) as response:
+                        if 200 <= response.status_code < 300:
+                            return nid, max(1,round((time.monotonic()-start)*1000)), None
+                        return nid,None,f"HTTP {response.status_code}"
+            except requests.Timeout:
+                return nid, None, "测速请求超时"
+            except Exception as exc:
+                return nid, None, str(exc)[:240] or "测速请求失败"
+        with concurrent.futures.ThreadPoolExecutor(max_workers=48) as ex:
+            futs = [ex.submit(probe_one, n["id"], name_by_id[n["id"]])
+                    for n in targets if n["id"] in name_by_id]
+            for fut in concurrent.futures.as_completed(futs):
+                nid, delay, error = fut.result()
+                results[nid] = delay
+                if error:
+                    results[f"{nid}:error"] = error
     out, now = [], time.strftime("%Y-%m-%d %H:%M:%S")
-    if proxies and not ready:
-        return {"ok": False, "error": "内核启动失败，未能完成真实测速"}
     for n in targets:
         if n["id"] not in name_by_id:
             continue
         delay = results.get(n["id"])
-        n["alive"] = delay is not None if delay is not None else None
+        n["alive"] = True if delay is not None else None
         n["latency_ms"] = delay
         n["probe"] = "deep" if delay is not None else "deep_unknown"
         n["probe_error"] = results.get(f"{n['id']}:error")
@@ -959,8 +646,16 @@ def _deep_check_locked(node_ids=None):
                 out.append({"id": node["id"], "name": node["name"], "probe": state,
                             "alive": node["alive"], "latency_ms": latency})
 
-    save_data(data)
-    regen_outputs(data)
+    with _lock:
+        latest = load_data()
+        measured = {n["id"]: n for n in targets}
+        for n in latest["nodes"]:
+            old = measured.get(n["id"])
+            if old and protocols.make_uri(n) == protocols.make_uri(old):
+                for key in ("alive","probe","latency_ms","checked_at","probe_error"):
+                    n[key] = old.get(key)
+        save_data(latest)
+        regen_outputs(latest)
     alive = sum(1 for r in out if r["alive"] is True)
     dead = sum(1 for r in out if r["alive"] is False)
     port_only = sum(1 for r in out if r["probe"] == "ok")
@@ -980,10 +675,8 @@ def health_worker():
             data = load_data()
             st = data.get("settings", {})
             if st.get("auto_health") and st.get("health_interval_minutes", 0) > 0:
-                if not deep_check().get("ok"):
-                    run_health_check()          # 内核缺席时退化为端口探测
-                # 内核实测要拉起内核，间隔下限 5 分钟，避免频繁占用
-                time.sleep(max(300, int(st["health_interval_minutes"]) * 60))
+                deep_check()
+                time.sleep(max(60, int(st["health_interval_minutes"]) * 60))
             else:
                 time.sleep(30)
         except Exception:
@@ -1053,24 +746,24 @@ def build_uris_for_group(data, group):
     return [make_ss_uri(n) for n in nodes], nodes, note
 
 
-def build_mihomo_config(data):
-    """Translate the page model into a persistent mihomo gateway config."""
-    groups = []
-    for group in data.get("groups", []):
-        copy = dict(group)
-        copy["_mihomo_members"] = group_member_nodes(data, group)
-        groups.append(copy)
-    view = dict(data)
-    view["groups"] = groups
-    return build_config(view, node_to_mihomo, MIHOMO_DIR, MIHOMO_API_PORT)
 
-
-def refresh_mihomo_if_running(data):
-    """Apply model changes immediately when the managed gateway is active."""
-    if not _mihomo.status().get("running"):
-        return
-    _mihomo.write_config(build_mihomo_config(data))
-    _mihomo.start()
+def rotation_worker():
+    while True:
+        time.sleep(30)
+        try:
+            with _lock:
+                if not _gateway.status()['running']:
+                    continue
+                data = load_data()
+                _gateway.sync(data,group_member_nodes,rotate=True)
+                failover = {n['id'] for g in data['groups']
+                            if g['strategy']=='failover' and not g.get('active_node')
+                            and g.get('socks5_enabled', True)
+                            for n in group_member_nodes(data,g)}
+            if failover:
+                deep_check(failover)
+        except Exception:
+            app.logger.exception("策略更新失败")
 
 
 # --------------------------------------------------------- Shadowrocket conf
@@ -1364,8 +1057,8 @@ def build_shadowrocket_conf(data):
 
 
 def build_surge_gateway_conf(data, only_group=None):
-    """Surge config consuming the local SOCKS5 ports exposed by mihomo."""
-    lines = ["# SubWeaver -> mihomo SOCKS5 网关", "[General]", "loglevel = notify", "", "[Proxy]"]
+    """Surge config consuming the local SOCKS5 ports exposed by gateway."""
+    lines = ["# SubWeaver -> gateway SOCKS5 网关", "[General]", "loglevel = notify", "", "[Proxy]"]
     names, used = [], set()
     for i, g in enumerate(data.get("groups", [])):
         if only_group and g.get("id") != only_group.get("id"):
@@ -2107,8 +1800,6 @@ def api_edit_sub(sub_id):
                     g["auto_sources"].append(sub_id)
     save_data(data)
     regen_outputs(data)
-    if url_changed:
-        refresh_mihomo_if_running(data)
     return jsonify({"ok": True, "subscription": sub, "url_changed": url_changed,
                     "node_count": sub.get("node_count", 0)})
 
@@ -2134,9 +1825,7 @@ def api_groups():
     data = load_data()
     out = []
     live_ids = {n["id"] for n in data["nodes"]}
-    # 仅在 mihomo 进程实际运行时宣称 SOCKS5 已监听，避免页面给出
-    # 一个看似可用、实际无人接收连接的地址。
-    mihomo_running = bool(_mihomo.status().get("running"))
+    selected = _gateway.selected()
     for index, g in enumerate(data["groups"]):
         nodes = group_member_nodes(data, g)
         sname = next((s["name"] for s in STRATEGIES if s["key"] == g["strategy"]),
@@ -2145,7 +1834,8 @@ def api_groups():
         socks_port = int(g.get("socks5_port") or (18080 + index))
         socks_listen = g.get("socks5_listen") or DEFAULT_SOCKS_LISTEN
         # 空分组不会生成监听器（build_config 里直接 continue），此时给出地址会误导
-        socks_active = bool(socks_enabled and nodes and mihomo_running)
+        socks_active = g["id"] in selected
+        g = dict(g, current_node=selected.get(g["id"]))
         dangling = len([m for m in (g.get("members") or []) if m not in live_ids])
         out.append({**g, "node_count": len(nodes), "strategy_name": sname,
                     "socks5_enabled": socks_enabled,
@@ -2192,7 +1882,6 @@ def api_add_group():
     data["groups"].append(group)
     save_data(data)
     regen_outputs(data)
-    refresh_mihomo_if_running(data)
     return jsonify({"ok": True, "group": group})
 
 
@@ -2217,11 +1906,15 @@ def api_update_group(gid):
         valid_sources = {s.get("id") for s in data["subscriptions"]}
         g["auto_sources"] = list(dict.fromkeys(
             sid for sid in (payload.get("auto_sources") or []) if sid in valid_sources))
+    if "strategy" in payload and "active_node" not in payload and g["strategy"] != "manual":
+        g["active_node"] = g["active_node_fingerprint"] = ""
     if "active_node" in payload:
         valid_node_ids = {n.get("id") for n in group_member_nodes(data, g)}
         requested = payload.get("active_node") or ""
         if requested and requested not in valid_node_ids:
             return jsonify({"error": "所选节点已不在当前分组，请刷新节点列表后重试"}), 409
+        if requested and "n-"+requested not in {x["tag"] for x in gateway.build(data, group_member_nodes)["outbounds"]}:
+            return jsonify(error="该节点仅支持订阅导出"), 400
         g["active_node"] = requested
         selected = next((n for n in data["nodes"] if n.get("id") == requested), None)
         g["active_node_fingerprint"] = _node_fingerprint(selected) if selected else ""
@@ -2244,7 +1937,6 @@ def api_update_group(gid):
     g["strategy"] = g.get("strategy") or "manual"
     save_data(data)
     regen_outputs(data)
-    refresh_mihomo_if_running(data)
     return jsonify({"ok": True, "group": g})
 
 
@@ -2258,7 +1950,6 @@ def api_del_group(gid):
     data["groups"] = [x for x in data["groups"] if x["id"] != gid]
     save_data(data)
     regen_outputs(data)
-    refresh_mihomo_if_running(data)
     return jsonify({"ok": True})
 
 
@@ -2305,36 +1996,33 @@ def api_health_deep():
     return jsonify(r), (200 if r.get("ok", True) else 500)
 
 
-# ---------------------------------------------------------- mihomo gateway
-@app.route("/api/mihomo/status")
+# ---------------------------------------------------------- proxy gateway
+@app.route("/api/gateway/status")
 @auth_required
-def api_mihomo_status():
-    return jsonify(_mihomo.status())
+def api_gateway_status():
+    return jsonify(_gateway.status())
 
 
-@app.route("/api/mihomo/config/preview")
+@app.route("/api/gateway/config/preview")
 @auth_required
-def api_mihomo_config_preview():
+def api_gateway_config_preview():
     data = load_data()
-    return jsonify({"config": build_mihomo_config(data), "status": _mihomo.status()})
+    return jsonify(listeners=[i for i in gateway.build(data,group_member_nodes)["inbounds"] if i["tag"]!="probe"],status=_gateway.status())
 
 
-@app.route("/api/mihomo/reload", methods=["POST"])
+@app.route("/api/gateway/reload", methods=["POST"])
 @auth_required
-def api_mihomo_reload():
+def api_gateway_reload():
     data = load_data()
-    config = build_mihomo_config(data)
-    _mihomo.write_config(config)
-    ok = _mihomo.start()
-    return jsonify({"ok": ok, "status": _mihomo.status(),
-                    "listeners": config.get("listeners", [])}), (200 if ok else 503)
+    ok = _gateway.sync(data,group_member_nodes)
+    return jsonify(ok=ok,status=_gateway.status()), (200 if ok else 503)
 
 
-@app.route("/api/mihomo/stop", methods=["POST"])
+@app.route("/api/gateway/stop", methods=["POST"])
 @auth_required
-def api_mihomo_stop():
-    _mihomo.stop()
-    return jsonify({"ok": True, "status": _mihomo.status()})
+def api_gateway_stop():
+    _gateway.stop()
+    return jsonify({"ok": True, "status": _gateway.status()})
 
 
 @app.route("/api/surge/gateway.conf")
@@ -2342,7 +2030,7 @@ def api_mihomo_stop():
 def api_surge_gateway_conf():
     return build_surge_gateway_conf(load_data()), 200, {
         "Content-Type": "text/plain; charset=utf-8",
-        "Content-Disposition": "attachment; filename=subweaver-mihomo.conf",
+        "Content-Disposition": "attachment; filename=subweaver-gateway.conf",
     }
 
 
@@ -2668,16 +2356,12 @@ if __name__ == "__main__":
     port = int(os.environ.get("PORT", "5017"))
     # HOST 默认 127.0.0.1（仅本机）；设为 0.0.0.0 或本机局域网 IP 可让手机等设备访问
     host = os.environ.get("HOST", "127.0.0.1")
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     _d = load_data()
     regen_outputs(_d)
-    # mihomo 是本服务的数据面：Web 服务启动时同步生成并拉起，避免只启动
-    # Flask 而页面显示的 SOCKS5 端口实际没有进程监听。
-    try:
-        _mihomo.write_config(build_mihomo_config(_d))
-        if not _mihomo.start():
-            print(f"[mihomo] 启动失败：{_mihomo.last_error}", flush=True)
-    except Exception as exc:
-        print(f"[mihomo] 配置/启动异常：{exc}", flush=True)
+    if not _gateway.sync(_d,group_member_nodes):
+        print(_gateway.error,flush=True)
+    threading.Thread(target=rotation_worker,daemon=True).start()
     threading.Thread(target=health_worker, daemon=True).start()
     print(f"\n  配置页面: http://{host if host != '0.0.0.0' else '127.0.0.1'}:{port}\n")
     app.run(host=host, port=port, debug=False, threaded=True)

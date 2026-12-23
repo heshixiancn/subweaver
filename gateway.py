@@ -1,0 +1,227 @@
+import atexit
+import json
+import os
+import re
+import secrets
+import socket
+import subprocess
+import tempfile
+import threading
+import time
+
+import requests
+
+
+PROBE_PORT = int(os.getenv('PROBE_PORT','31999'))
+PROBE_PASSWORD = secrets.token_hex(24)
+
+
+def outbound(n):
+    t = n['type']
+    p = dict(type=t, tag='n-'+n['id'], server=n['server'], server_port=int(n['port']))
+    password = n.get('password') or ''
+    if t == 'ss':
+        p.update(type='shadowsocks', method=n['method'], password=password)
+        if n.get('plugin'):
+            p.update(plugin=n['plugin'], plugin_opts=n.get('plugin_opts',''))
+    elif t in ('vless','vmess','tuic'):
+        p.update(uuid=n['uuid'])
+        if t == 'vmess':
+            p.update(security=n.get('cipher') or 'auto', alter_id=int(n.get('aid') or 0))
+        if t == 'vless' and n.get('flow'):
+            p.update(flow=n['flow'])
+        if t == 'tuic':
+            p.update(password=password, congestion_control=n.get('congestion') or 'bbr',
+                     udp_relay_mode=n.get('udp_mode') or 'native')
+    elif t in ('anytls','trojan','hysteria2'):
+        p.update(password=password)
+        if t == 'hysteria2' and n.get('obfs'):
+            p.update(obfs=dict(type='salamander',password=n.get('obfs_pw','')))
+        if t == 'hysteria2' and n.get('ports'):
+            p.pop('server_port')
+            p.update(server_ports=n['ports'].replace('-',':').split(','))
+    elif t == 'hysteria':
+        p.update(auth_str=n.get('auth',''),up_mbps=int(n.get('up') or 100),down_mbps=int(n.get('down') or 100))
+    elif t in ('socks5','http','https','ssh'):
+        if t == 'socks5':
+            p.update(type='socks',version='5')
+        elif t == 'https':
+            p.update(type='http')
+        p['user' if t=='ssh' else 'username'] = n.get('username') or ''
+        p['password'] = password
+    else:
+        return None
+    if n.get('tls') or n.get('reality') or t in ('https','anytls','trojan','tuic','hysteria','hysteria2'):
+        tls = p['tls'] = dict(enabled=True,server_name=n.get('sni') or n['server'],
+                              insecure=bool(n.get('insecure')))
+        if n.get('alpn'):
+            tls['alpn'] = re.split(r'[,，\s]+', n['alpn'].strip())
+        if n.get('fp') or n.get('reality'):
+            tls['utls'] = dict(enabled=True,fingerprint={'safair':'safari'}.get(n.get('fp'),n.get('fp') or 'chrome'))
+        if n.get('reality'):
+            tls['reality'] = dict(enabled=True,public_key=n['pbk'],short_id=n.get('sid') or '')
+    if t in ('vless','vmess','trojan'):
+        if n.get('network') == 'ws':
+            p['transport'] = dict(type='ws',path=n.get('ws_path') or '/')
+            if n.get('ws_host'):
+                p['transport']['headers'] = {'Host':n['ws_host']}
+        elif n.get('network') == 'grpc':
+            p['transport'] = dict(type='grpc',service_name=n.get('grpc_service') or '')
+        elif n.get('network') not in (None,'','tcp'):
+            return None
+    return p
+
+
+def build(data, members):
+    outputs = []
+    for n in data['nodes']:
+        try:
+            item = outbound(n)
+        except (ValueError,KeyError,TypeError):
+            continue
+        if item:
+            outputs.append(item)
+    tags = {p['tag'] for p in outputs}
+    inputs, rules = [], []
+    if outputs:
+        users = [dict(username=p['tag'],password=PROBE_PASSWORD) for p in outputs]
+        inputs.append(dict(type='socks',tag='probe',listen='127.0.0.1',
+                           listen_port=PROBE_PORT,users=users))
+        for item in outputs:
+            rules.append(dict(inbound=['probe'],auth_user=[item['tag']],action='route',outbound=item['tag']))
+        rules.append(dict(inbound=['probe'],action='reject'))
+    for i,g in enumerate(data['groups']):
+        ids = ['n-'+n['id'] for n in members(data,g) if 'n-'+n['id'] in tags]
+        if not ids or not g.get('socks5_enabled',True):
+            continue
+        tag = 'g-'+g['id']
+        inputs.append(dict(type='socks',tag=tag,listen=g.get('socks5_listen') or '127.0.0.1',
+                           listen_port=int(g.get('socks5_port') or 18080+i)))
+        rules.append(dict(inbound=[tag],action='route',outbound=tag))
+        if g['strategy']=='latency':
+            outputs.append(dict(type='urltest',tag='auto-'+tag,outbounds=ids,
+                                url=g.get('test_url') or data['settings'].get('sr_test_url') or 'https://www.gstatic.com/generate_204',
+                                interval=str(int(g.get('interval') or 300))+'s',tolerance=int(g.get('tolerance') or 50)))
+            ids = ['auto-'+tag]+ids
+        outputs.append(dict(type='selector',tag=tag,outbounds=ids))
+    return dict(inbounds=inputs,outbounds=outputs,route=dict(rules=rules),log=dict(level='error'))
+
+
+class Gateway:
+    def __init__(self):
+        self.lock = threading.RLock()
+        self.proc = self.config = None
+        self.error = ''
+        self.session = requests.Session()
+        self.session.trust_env = False
+        self.secret = secrets.token_urlsafe(32)
+        self.session.headers['Authorization'] = 'Bearer '+self.secret
+        atexit.register(self.stop)
+
+    def status(self):
+        with self.lock:
+            live = self.proc is not None and self.proc.poll() is None
+            return dict(running=live,pid=self.proc.pid if live else None,last_error=self.error)
+
+    def stop(self):
+        with self.lock:
+            if self.status()['running']:
+                self.proc.terminate()
+                try:
+                    self.proc.wait(3)
+                except subprocess.TimeoutExpired:
+                    self.proc.kill()
+                    self.proc.wait()
+            self.proc = None
+
+    def proxies(self):
+        if self.status()['running']:
+            return self.session.get(self.api+'/proxies',timeout=2).json()['proxies']
+        return {}
+
+    def apply(self, config):
+        with self.lock:
+            if config == self.config and self.status()['running']:
+                return True
+            with socket.socket() as sock:
+                sock.bind(('127.0.0.1',0))
+                addr = '127.0.0.1:'+str(sock.getsockname()[1])
+            binary = os.getenv('SING_BOX_BIN','sing-box')
+            body = dict(config,experimental=dict(clash_api=dict(external_controller=addr,secret=self.secret)))
+            self.error = '网关配置校验失败'
+            try:
+                with tempfile.NamedTemporaryFile(suffix='.json',mode='w') as f:
+                    json.dump(body,f)
+                    f.flush()
+                    if subprocess.run([binary,'check','-c',f.name],capture_output=True,timeout=10).returncode:
+                        return False
+                    self.stop()
+                    self.api = 'http://'+addr
+                    self.proc = subprocess.Popen([binary,'run','-c',f.name],stdout=subprocess.DEVNULL)
+                    for _ in range(60):
+                        if self.proc.poll() is not None:
+                            break
+                        try:
+                            if self.session.get(self.api+'/version',timeout=.3).ok:
+                                self.config,self.error = config,''
+                                return True
+                        except requests.RequestException:
+                            pass
+                        time.sleep(.05)
+                    self.stop()
+                    self.error = '网关未就绪，请检查端口占用'
+            except (OSError,subprocess.TimeoutExpired) as exc:
+                self.error = str(exc)
+            return False
+
+    def sync(self, data, members, rotate=False):
+        import random
+        with self.lock:
+            config = build(data,members)
+            if not self.apply(config):
+                return False
+            self.current = {}
+            self.offset = getattr(self,'offset',{})
+            selectors = {x['tag']:x['outbounds'] for x in config['outbounds'] if x['type']=='selector'}
+            try:
+                live = self.proxies()
+                for g in data['groups']:
+                    tag = 'g-'+g['id']
+                    if tag not in selectors:
+                        continue
+                    options = selectors[tag]
+                    choice = 'n-'+(g.get('active_node') or '')
+                    if choice not in options:
+                        choice = options[0]
+                        if g['strategy'] in ('round_robin','random','failover'):
+                            pool = ['n-'+n['id'] for n in members(data,g)
+                                    if n.get('alive') is True and 'n-'+n['id'] in options] or options
+                            index = self.offset.get(tag,0)
+                            if rotate and g['strategy']=='round_robin':
+                                index += 1
+                            if rotate and g['strategy']=='random':
+                                index = random.randrange(len(pool))
+                            self.offset[tag] = index
+                            choice = pool[index % len(pool)]
+                    if live[tag]['now'] != choice:
+                        self.session.put(self.api+'/proxies/'+tag,json={'name':choice},timeout=2).raise_for_status()
+                    self.current[g['id']] = choice
+                self.error = ''
+                return True
+            except (KeyError,requests.RequestException):
+                self.error = '节点切换失败'
+                return False
+
+    def selected(self):
+        try:
+            live = self.proxies()
+            result = {}
+            for tag, item in live.items():
+                if tag.startswith('g-'):
+                    choice = item.get('now','')
+                    if choice.startswith('auto-'):
+                        choice = live.get(choice,{}).get('now','')
+                    result[tag[2:]] = choice.removeprefix('n-')
+            return result
+        except requests.RequestException:
+            return {}

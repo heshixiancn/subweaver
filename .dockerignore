@@ -24,3 +24,7 @@ data.json.bak-*
 start.sh
 stop.sh
 set-password.sh
+
+.env
+.env.*
+!.env.example

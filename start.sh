@@ -7,7 +7,7 @@
 
 cd "$(dirname "$0")" || exit 1
 
-PY=/Users/heshixian/.workbuddy/binaries/python/envs/default/bin/python
+PY=${PYTHON:-.venv/bin/python}
 PORT="${PORT:-5017}"
 
 if [ "$1" = "lan" ]; then

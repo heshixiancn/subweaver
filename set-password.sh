@@ -7,5 +7,5 @@
 
 cd "$(dirname "$0")" || exit 1
 
-PY=/Users/heshixian/.workbuddy/binaries/python/envs/default/bin/python
+PY=${PYTHON:-.venv/bin/python}
 exec "$PY" app.py --set-password "$@"
