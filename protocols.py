@@ -137,8 +137,7 @@ def _wrap_host(host):
 
 
 def _strip_insecure(params):
-    return bool(params.pop("allowInsecure", "") or params.pop("insecure", "")
-                or params.pop("allow_insecure", ""))
+    return any(_bool(params.get(k)) for k in ("allowInsecure","insecure","allow_insecure"))
 
 
 # ------------------------------------------------------------------ ss / ssr
@@ -667,7 +666,7 @@ def _rebuild_uri(node):
         if node.get("insecure"):
             q.append("allowInsecure=1")
         net = node.get("network", "")
-        if net == "ws":
+        if net in ("ws","httpupgrade"):
             q.append("path=" + urllib.parse.quote(node.get("ws_path") or "/", safe=""))
             if node.get("ws_host"):
                 q.append("host=" + urllib.parse.quote(str(node["ws_host"]), safe=""))
@@ -1112,13 +1111,11 @@ def clash_proxy_to_node(p):
         node.update({"method": p.get("cipher", "none"), "password": p.get("password", ""),
                      "plugin": p.get("plugin") or ""})
         po = p.get("plugin-opts") or {}
-        if po:
-            if po.get("mode"):
-                node["plugin"] = node["plugin"] or "obfs"
-                opts = [f"obfs={po['mode']}"]
-                if po.get("host"):
-                    opts.append(f"obfs-host={po['host']}")
-                node["plugin_opts"] = ";".join(opts)
+        if isinstance(po,dict) and po:
+            if node['plugin'] in ('obfs','obfs-local','simple-obfs'):
+                po = {'obfs':po.get('mode','http'),'obfs-host':po.get('host','')}
+            node['plugin_opts'] = ';'.join(k if v is True else f'{k}={v}'
+                                           for k,v in po.items() if v is not False and v != '')
     elif t == "ssr":
         node.update({"method": p.get("cipher", "none"), "password": p.get("password", ""),
                      "protocol": p.get("protocol", "origin"),
@@ -1133,7 +1130,7 @@ def clash_proxy_to_node(p):
     elif t == "vless":
         ro = p.get("reality-opts") or {}
         node.update({"uuid": p.get("uuid", ""), "flow": p.get("flow", ""),
-                     "encryption": "none", "tls": True,
+                     "encryption": "none", "tls": bool(p.get("tls") or ro),
                      "fp": p.get("client-fingerprint", ""),
                      "network": (p.get("network") or "tcp").lower(),
                      "reality": bool(ro), "pbk": ro.get("public-key", ""),
@@ -1174,11 +1171,13 @@ def clash_proxy_to_node(p):
         node.update({"password": p.get("password", ""),
                      "insecure": bool(p.get("skip-cert-verify"))})
     elif t == "wireguard":
+        allowed = p.get("allowed-ips") or "0.0.0.0/0"
         node.update({"wg_privkey": p.get("private-key", ""),
                      "wg_pubkey": p.get("public-key", ""),
                      "wg_psk": p.get("pre-shared-key", ""),
-                     "wg_addr": str(p.get("ip") or "172.16.0.2/32"),
-                     "wg_allowed": ",".join(p.get("allowed-ips") or []) or "0.0.0.0/0",
+                     "wg_addr": ",".join(str(p[k]) for k in ("ip","ipv6") if p.get(k)),
+                     "wg_reserved":p.get("reserved"),
+                     "wg_allowed": allowed if isinstance(allowed, str) else ",".join(allowed),
                      "wg_mtu": p.get("mtu", "")})
     elif t in ("socks5", "http"):
         if t == "socks5" and p.get("tls"):
@@ -1193,8 +1192,10 @@ def clash_proxy_to_node(p):
 def _clash_transport(p):
     out = {}
     net = (p.get("network") or "tcp").lower()
-    if net == "ws":
+    if net in ("ws","httpupgrade"):
         ws = p.get("ws-opts") or {}
+        if ws.get('v2ray-http-upgrade'):
+            out['network'] = 'httpupgrade'
         out["ws_path"] = ws.get("path") or "/"
         out["ws_host"] = (ws.get("headers") or {}).get("Host", "") or ""
     elif net == "grpc":

@@ -37,6 +37,7 @@ from flask import (Flask, abort, jsonify, request, send_file,
 import protocols
 import db as store_mod
 import gateway
+import clash_export
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 # 数据目录：Docker 部署时挂卷到这里（SS_DATA_DIR），本地默认项目根目录
@@ -490,7 +491,7 @@ def run_health_check(node_ids=None):
 
 def _probe_counts(nodes):
     """节点集合的探测统计。alive 为三态，故 unknown 单列。"""
-    alive = sum(1 for n in nodes if n.get("alive") is True)
+    alive = sum(1 for n in nodes if n.get("probe") == "deep" and n.get("alive") is True and gateway.mapped(n))
     dead = sum(1 for n in nodes if n.get("alive") is False)
     probed = sum(1 for n in nodes if n.get("probe") is not None)
     port_only = sum(1 for n in nodes if n.get("probe") == "ok")   # 仅端口验证
@@ -572,10 +573,10 @@ def _deep_check_locked(node_ids=None):
     fallback = []                                   # 内核不支持 → 端口层回退
     if not _gateway.status()['running']:
         return {"ok":False,"error":"请先启动网关"}
-    ports = {p['tag']:p['tag'] for p in _gateway.config['outbounds'] if p['tag'].startswith('n-')}
+    ports = gateway.tags(_gateway.config)
     for n in targets:
-        mp = ports.get("n-"+n["id"])
-        if not mp:
+        mp = "n-"+n["id"]
+        if mp not in ports:
             fallback.append(n)
             continue
         name_by_id[n["id"]] = mp
@@ -638,7 +639,7 @@ def _deep_check_locked(node_ids=None):
                 except Exception:
                     state, latency = "error", None
                 node["probe"] = state
-                node["alive"] = (True if state == "ok"
+                node["alive"] = (None if state == "ok"
                                  else False if state in ("refused", "dns")
                                  else None)
                 node.pop("probe_error", None)
@@ -1069,7 +1070,7 @@ def build_surge_gateway_conf(data, only_group=None):
             continue
         if not g.get("socks5_enabled", True):
             continue
-        if not group_member_nodes(data, g):
+        if not any(gateway.mapped(n) for n in group_member_nodes(data, g)):
             continue            # 空分组没有监听器，写进配置只会是个连不上的死端口
         name = _sr_policy_name(g.get("name"), used)
         names.append(name)
@@ -1405,6 +1406,7 @@ def api_nodes():
     for n in data["nodes"]:
         n = dict(n)
         n["type"] = n.get("type", "ss")
+        n["relay_supported"] = bool(gateway.mapped(n))
         n["uri"] = protocols.make_uri(n)        # 供前端一键复制
         out.append(n)
     return jsonify({"nodes": out})
@@ -1918,7 +1920,7 @@ def api_update_group(gid):
         requested = payload.get("active_node") or ""
         if requested and requested not in valid_node_ids:
             return jsonify({"error": "所选节点已不在当前分组，请刷新节点列表后重试"}), 409
-        if requested and "n-"+requested not in {x["tag"] for x in gateway.build(data, group_member_nodes)["outbounds"]}:
+        if requested and not gateway.mapped(next(n for n in data["nodes"] if n["id"]==requested)):
             return jsonify(error="该节点仅支持订阅导出"), 400
         g["active_node"] = requested
         selected = next((n for n in data["nodes"] if n.get("id") == requested), None)
@@ -2156,6 +2158,8 @@ def _publish_payload():
             "type_counts": _type_counts(data["nodes"]),
             "sub_url": f"{base}/sub/{token}/sub.txt",
             "raw_url": f"{base}/sub/{token}/sub.raw",
+            "clash_url": f"{base}/sub/{token}/clash.yaml",
+            "clash_count": sum(bool(clash_export.compatible(n)) for n in data["nodes"]),
             "acl_url": f"{base}/sub/{token}/rules.acl",
             "conf_url": f"{base}/sub/{token}/shadowrocket.conf",
             "surge_gateway_url": f"{base}/surge/{token}/gateway.conf",
@@ -2294,6 +2298,19 @@ def public_group_index(token):
 def public_rules(token):
     data = _check_token(token)
     return data["rules"], 200, {"Content-Type": "text/plain; charset=utf-8"}
+
+
+@app.route("/sub/<token>/clash.yaml")
+def public_clash(token):
+    data = _check_token(token)
+    try:
+        body = clash_export.profile(data, group_member_nodes, _sr_policy_name,
+                                    _resolve_final_group, _sr_group_options, _build_surge_rules)
+    except ValueError as exc:
+        return jsonify(error=str(exc)),422
+    return body,200,{"Content-Type":"application/yaml; charset=utf-8",
+                     "Cache-Control":"private, no-store",
+                     "Content-Disposition":"inline; filename=subweaver.yaml"}
 
 
 @app.route("/sub/<token>/shadowrocket.conf")

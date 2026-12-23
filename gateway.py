@@ -1,4 +1,7 @@
 import atexit
+import base64
+import ipaddress
+from tls_bridge import TLSBridge
 import json
 import os
 import re
@@ -16,18 +19,74 @@ PROBE_PORT = int(os.getenv('PROBE_PORT','31999'))
 PROBE_PASSWORD = secrets.token_hex(24)
 
 
+def wireguard(n, tag):
+    def key(value):
+        if len(base64.b64decode(value, validate=True)) != 32:
+            raise ValueError('invalid key')
+        return value
+
+    addresses = [str(ipaddress.ip_interface(x.strip())) for x in n['wg_addr'].split(',')]
+    allowed = [str(ipaddress.ip_network(x.strip(), strict=False))
+               for x in (n.get('wg_allowed') or '0.0.0.0/0').split(',')]
+    peer = dict(address=n['server'], port=int(n['port']), public_key=key(n['wg_pubkey']),
+                allowed_ips=allowed, persistent_keepalive_interval=int(n.get('wg_keepalive') or 0))
+    if n.get('wg_psk'):
+        peer['pre_shared_key'] = key(n['wg_psk'])
+    if n.get('wg_reserved'):
+        if not isinstance(n['wg_reserved'], list) or len(n['wg_reserved']) != 3:
+            raise ValueError('invalid reserved bytes')
+        peer['reserved'] = list(bytes(n['wg_reserved']))
+    return dict(type='wireguard', tag=tag, system=False, address=addresses,
+                private_key=key(n['wg_privkey']), mtu=int(n.get('wg_mtu') or 1408), peers=[peer])
+
+
+def tls_spec(n):
+    return n['server'], int(n['port']), n.get('sni') or n['server'], bool(n.get('insecure'))
+
+
+def mapped(n):
+    try:
+        return outbound(n)
+    except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
+        return None
+
+
+def tags(config):
+    return {p['tag'] for k in ('outbounds','endpoints') for p in config.get(k,[])
+            if p['tag'].startswith('n-')}
+
+
 def outbound(n):
     t = n['type']
     p = dict(type=t, tag='n-'+n['id'], server=n['server'], server_port=int(n['port']))
     password = n.get('password') or ''
+    if not 1 <= p['server_port'] <= 65535:
+        return None
+    if t == 'wireguard':
+        return wireguard(n,p['tag'])
+    if t == 'socks5-tls':
+        p.update(type='socks',version='5',network='tcp',username=n.get('username') or '',
+                 password=password,server='127.0.0.1',server_port=0)
+        return p
     if t == 'ss':
         p.update(type='shadowsocks', method=n['method'], password=password)
         if n.get('plugin'):
-            p.update(plugin=n['plugin'], plugin_opts=n.get('plugin_opts',''))
+            plugin = n['plugin'].strip().lower()
+            if plugin in ('simple-obfs','obfs','obfs-local'):
+                plugin = 'obfs-local'
+            elif plugin != 'v2ray-plugin':
+                return None
+            opts = n.get('plugin_opts') or ''
+            fields = dict(pair.split('=',1) for pair in opts.split(';') if '=' in pair)
+            if plugin == 'obfs-local' and fields.get('obfs') not in ('http','tls'):
+                return None
+            if plugin == 'v2ray-plugin' and fields.get('mode','websocket') != 'websocket':
+                return None
+            p.update(plugin=plugin, plugin_opts=opts)
     elif t in ('vless','vmess','tuic'):
         p.update(uuid=n['uuid'])
         if t == 'vmess':
-            p.update(security=n.get('cipher') or 'auto', alter_id=int(n.get('aid') or 0))
+            p.update(security=n.get('cipher') or n.get('method') or 'auto', alter_id=int(n.get('aid') or 0))
         if t == 'vless' and n.get('flow'):
             p.update(flow=n['flow'])
         if t == 'tuic':
@@ -61,7 +120,9 @@ def outbound(n):
         if n.get('reality'):
             tls['reality'] = dict(enabled=True,public_key=n['pbk'],short_id=n.get('sid') or '')
     if t in ('vless','vmess','trojan'):
-        if n.get('network') == 'ws':
+        if n.get('network') == 'httpupgrade':
+            p['transport'] = dict(type='httpupgrade',path=n.get('ws_path') or '/',host=n.get('ws_host') or n.get('sni') or n['server'])
+        elif n.get('network') == 'ws':
             p['transport'] = dict(type='ws',path=n.get('ws_path') or '/')
             if n.get('ws_host'):
                 p['transport']['headers'] = {'Host':n['ws_host']}
@@ -78,14 +139,7 @@ def listen_address(group):
 
 
 def build(data, members):
-    outputs = []
-    for n in data['nodes']:
-        try:
-            item = outbound(n)
-        except (ValueError,KeyError,TypeError):
-            continue
-        if item:
-            outputs.append(item)
+    outputs = [p for n in data['nodes'] if (p := mapped(n))]
     tags = {p['tag'] for p in outputs}
     inputs, rules = [], []
     if outputs:
@@ -109,13 +163,15 @@ def build(data, members):
                                 interval=str(int(g.get('interval') or 300))+'s',tolerance=int(g.get('tolerance') or 50)))
             ids = ['auto-'+tag]+ids
         outputs.append(dict(type='selector',tag=tag,outbounds=ids))
-    return dict(inbounds=inputs,outbounds=outputs,route=dict(rules=rules),log=dict(level='error'))
+    endpoints = [p for p in outputs if p['type']=='wireguard']
+    outputs = [p for p in outputs if p['type']!='wireguard']
+    return dict(inbounds=inputs,outbounds=outputs,endpoints=endpoints,route=dict(rules=rules),log=dict(level='error'))
 
 
 class Gateway:
     def __init__(self):
         self.lock = threading.RLock()
-        self.proc = self.config = None
+        self.proc = self.config = self.bridge = None
         self.error = ''
         self.session = requests.Session()
         self.session.trust_env = False
@@ -129,6 +185,12 @@ class Gateway:
             return dict(running=live,pid=self.proc.pid if live else None,last_error=self.error)
 
     def stop(self):
+        with self.lock:
+            self._terminate()
+            if self.bridge:
+                self.bridge.update(set())
+
+    def _terminate(self):
         with self.lock:
             if self.status()['running']:
                 self.proc.terminate()
@@ -160,7 +222,7 @@ class Gateway:
                     f.flush()
                     if subprocess.run([binary,'check','-c',f.name],capture_output=True,timeout=10).returncode:
                         return False
-                    self.stop()
+                    self._terminate()
                     self.api = 'http://'+addr
                     self.proc = subprocess.Popen([binary,'run','-c',f.name],stdout=subprocess.DEVNULL)
                     for _ in range(60):
@@ -173,7 +235,7 @@ class Gateway:
                         except requests.RequestException:
                             pass
                         time.sleep(.05)
-                    self.stop()
+                    self._terminate()
                     self.error = '网关未就绪，请检查端口占用'
             except (OSError,subprocess.TimeoutExpired) as exc:
                 self.error = str(exc)
@@ -183,8 +245,19 @@ class Gateway:
         import random
         with self.lock:
             config = build(data,members)
+            specs = {'n-'+n['id']:tls_spec(n) for n in data['nodes']
+                     if n.get('type')=='socks5-tls' and mapped(n)}
+            if specs:
+                if not self.bridge:
+                    self.bridge = TLSBridge()
+                ports = self.bridge.update(set(specs.values()) | set(self.bridge.servers))
+                for p in config['outbounds']:
+                    if p['tag'] in specs:
+                        p['server_port'] = ports[specs[p['tag']]]
             if not self.apply(config):
                 return False
+            if self.bridge:
+                self.bridge.update(set(specs.values()))
             self.current = {}
             self.offset = getattr(self,'offset',{})
             selectors = {x['tag']:x['outbounds'] for x in config['outbounds'] if x['type']=='selector'}

@@ -2,6 +2,8 @@
 
 聚合多机场订阅，按来源和手选节点分组。Surge 使用分组 SOCKS5 网关，Shadowrocket 可独立导入全量订阅与配置。管理页面保留分流规则、DNS、静态导出与按来源测速。
 
+发布页提供 Clash.Meta YAML 订阅，客户端直接连接兼容节点。导出包含非空分组和可转换的分流规则，随机策略转为轮询，手选节点排在首位。订阅包含凭据，请勿公开。
+
 ## 部署
 
 ### 两个独立的 Compose 项目
@@ -42,4 +44,4 @@ python3 -m venv .venv
 
 常驻 sing-box 通过本地认证 SOCKS 入口按节点 ID 请求测速地址，HTTP 2xx 计成功。默认端口 31999，可用 PROBE_PORT 调整。管理 API 仅监听回环地址。手动选择优先，清除后恢复策略。延迟优先使用 URLTest，轮询和随机每 30 秒轮换，故障转移按周期检查并选首个通过的节点。改变节点或监听配置需要重启网关，会断开已有连接。
 
-支持 SS、VMess、VLESS、Trojan、Hysteria、Hysteria2、TUIC、AnyTLS、SOCKS5、HTTP(S) 和密码 SSH 的常见配置。其他协议可以保留在订阅中，仅端口可达不代表代理成功。上游 DNS、网络限制和协议参数仍会影响连通性。
+支持 SS、VMess、VLESS、Trojan、Hysteria、Hysteria2、TUIC、AnyTLS、SOCKS5、HTTP(S) 和密码 SSH 的常见配置。另支持用户态 WireGuard、SOCKS5 over TLS（仅 TCP）、VMess/VLESS/Trojan 的 HTTPUpgrade 传输，以及 SS 的 simple-obfs 和 v2ray-plugin（WebSocket）。页面标注「支持中转」表示能生成网关配置，实际可用性以代理请求测试为准。其他协议可以保留在订阅中，仅端口可达不代表代理成功。上游 DNS、网络限制和协议参数仍会影响连通性。

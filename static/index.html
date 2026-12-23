@@ -924,6 +924,8 @@ button.icon[data-working],.node-picker-trigger[data-working]{color:var(--accent)
 @media(prefers-reduced-motion:reduce){
  .action-label::before,.toast.pending::before,.toast{animation:none}
 }
+.node-picker-option:disabled{cursor:not-allowed;color:var(--text-3);background:transparent}
+#clashCard .prow{padding:18px 22px}
 </style>
 </head>
 <body>
@@ -1159,6 +1161,14 @@ button.icon[data-working],.node-picker-trigger[data-working]{color:var(--accent)
         </div>
       </div>
 
+      <section class="card" id="clashCard">
+        <div class="prow">
+          <div class="prow-main"><div class="prow-title"><strong>Clash Meta</strong>
+            <span class="gmeta" id="clashCount"></span></div>
+            <div class="prow-url"><code id="clashUrl"></code></div></div>
+          <div class="prow-ops"><button class="btn sm" id="copyClash" onclick="copyBtn(this,$('clashUrl').textContent)">复制 YAML 链接</button></div>
+        </div>
+      </section>
       <details class="card" id="pubAdv">
         <summary>高级设置</summary>
         <div class="card-body">
@@ -1528,10 +1538,10 @@ button.icon[data-working],.node-picker-trigger[data-working]{color:var(--accent)
               <div class="field pf" data-for="vmess,vless,trojan"><label>传输方式</label>
                 <select id="f_network">
                   <option value="tcp">tcp</option><option value="ws">ws</option>
-                  <option value="grpc">grpc</option><option value="h2">h2</option>
+                  <option value="httpupgrade">HTTPUpgrade</option><option value="grpc">grpc</option><option value="h2">h2</option>
                 </select></div>
-              <div class="field pf" data-for="vmess,vless,trojan"><label>ws 路径</label><input type="text" id="f_ws_path" placeholder="/path"></div>
-              <div class="field pf" data-for="vmess,vless,trojan"><label>ws Host</label><input type="text" id="f_ws_host"></div>
+              <div class="field pf" data-for="vmess,vless,trojan"><label>传输路径</label><input type="text" id="f_ws_path" placeholder="/path"></div>
+              <div class="field pf" data-for="vmess,vless,trojan"><label>传输 Host</label><input type="text" id="f_ws_host"></div>
               <div class="field pf" data-for="vmess,vless"><label>gRPC 服务名</label><input type="text" id="f_grpc_service"></div>
               <div class="field pf" data-for="vless"><label>flow</label><input type="text" id="f_flow" placeholder="xtls-rprx-vision"></div>
 
@@ -1563,8 +1573,8 @@ button.icon[data-working],.node-picker-trigger[data-working]{color:var(--accent)
               <div class="field pf" data-for="vmess,vless,trojan,hysteria,hysteria2,tuic,anytls,socks5-tls,http2,http3,juicity"><label>跳过证书校验</label>
                 <label class="switch" style="height:36px"><input type="checkbox" id="f_insecure">skip-cert-verify</label></div>
 
-              <div class="field pf" data-for="ss"><label>混淆插件</label><input type="text" id="f_plugin" placeholder="obfs-local"></div>
-              <div class="field pf" data-for="ss"><label>插件参数</label><input type="text" id="f_plugin_opts" placeholder="obfs=http;obfs-host=www.bing.com"></div>
+              <div class="field pf" data-for="ss"><label>混淆插件</label><input type="text" id="f_plugin" list="ssPlugins" placeholder="无插件"></div>
+              <div class="field pf" data-for="ss"><datalist id="ssPlugins"><option value="obfs-local"><option value="v2ray-plugin"></datalist><label>插件参数</label><input type="text" id="f_plugin_opts" placeholder="obfs=http;obfs-host=www.bing.com"></div>
 
               <div class="field pf" data-for="snell"><label>Snell 版本</label>
                 <select id="f_snell_ver">
@@ -1811,6 +1821,7 @@ const PROBE_TEXT = {
   deep: '', deep_fail: '失败', deep_unknown: '无法确认',
 };
 function probeInfo(n) {
+  if (n.relay_supported === false) return {text:'仅订阅',cls:'mut'};
   if (n.alive === true) {
     if (n.probe === 'ok') return {text: PROBE_TEXT.ok, cls: 'warn'};
     const ms = n.latency_ms ?? 0;
@@ -2037,7 +2048,7 @@ function renderNodeTable() {
     const isCol = collapsed.has(src);
     const sub = state.subs.find(s => s.id === src);
     const label = srcName({source: src, source_name: nodes[0]?.source_name || sub?.name});
-    const alive = nodes.filter(n => n.alive === true).length;
+    const alive = nodes.filter(n => n.relay_supported !== false && n.alive === true && n.probe === 'deep').length;
     const dead = nodes.filter(n => n.alive === false).length;
     const unknown = nodes.length - alive - dead;
     const health = (alive + dead)
@@ -2053,7 +2064,7 @@ function renderNodeTable() {
       return `<div class="ncard" title="${esc(n.name + ' · ' + n.server + ':' + n.port)}${tip ? ' — ' + esc(tip) : ''}">
         <div class="ncard-t"><span class="nname">${esc(n.name)}</span>
           <span class="lat ${p.cls}">${esc(p.text)}</span></div>
-        <div class="ncard-s"><span class="dim">${esc(nodeTypeLabel(n.type))}</span>
+        <div class="ncard-s"><span class="dim">${esc(nodeTypeLabel(n.type))}${n.relay_supported ? ' · 支持中转' : ''}</span>
           <span class="nops">
             ${iconBtn('test', `perform(this, '节点测速中', () => testNode('${n.id}'), 'speed')`, '单独测速')}
             ${iconBtn('edit', `openEditNode('${n.id}')`, '修改节点')}
@@ -2268,7 +2279,7 @@ async function testNode(id) {
     if (n) Object.assign(n, {probe: res.probe, alive: res.alive,
       latency_ms: res.latency_ms, probe_error: res.error});
     renderNodeTable(); loadGroups();
-    toast(res.alive === true
+    toast(n?.relay_supported === false ? `${res.name} · 仅订阅，未验证代理` : res.alive === true
       ? `${res.name}：可用，延迟 ${res.latency_ms ?? '?'} ms`
       : res.alive === false ? `${res.name}：不可用` : `${res.name}：测速未成功，无法确认节点状态`);
   } catch (e) { toast(e.error || '测速失败', false); }
@@ -2466,7 +2477,7 @@ function renderGroups() {
   box.innerHTML = state.groups.map(g => {
     const strat = state.strategies.find(s => s.key === g.strategy) || {};
     const nodes = groupNodes(g);
-    const alive = nodes.filter(n => n.alive === true).length;
+    const alive = nodes.filter(n => n.relay_supported !== false && n.alive === true && n.probe === 'deep').length;
     const dead = nodes.filter(n => n.alive === false).length;
     const tested = alive + dead;
     const sumCls = !tested ? 'dim' : (alive ? 'ok' : 'bad');
@@ -2477,7 +2488,8 @@ function renderGroups() {
     const currentLabel = currentNode
       ? `${currentNode.name} · ${nodeLatencyLabel(currentNode)}`
       : '等待网关选择';
-    const socksHint = g.socks5_enabled === false ? 'SOCKS5 未启用'
+    const relayNodes = nodes.filter(n => n.relay_supported !== false);
+    const socksHint = nodes.length && !relayNodes.length ? '仅订阅 · 无可中转节点' : g.socks5_enabled === false ? 'SOCKS5 未启用'
       : (!nodes.length
         ? `SOCKS5 未生成 · 分组没有节点${g.member_dangling ? `（${g.member_dangling} 个成员已失效，订阅刷新后节点 ID 变了）` : ''}`
         : (socksLive ? 'SOCKS5 · ' + esc(socksAddress) : 'SOCKS5 · 网关未就绪'));
@@ -2495,7 +2507,7 @@ function renderGroups() {
         <span class="dim${socksLive ? '' : ' bad'}">${socksHint}</span>
         ${socksLive ? `<button class="btn ghost sm" data-addr="socks5://${esc(socksAddress)}" onclick="event.stopPropagation();copyGroupSocks(this)">复制</button>` : ''}
       </div>
-      ${nodes.length ? `<div class="ncard-s active-node-row" onclick="event.stopPropagation()">
+      ${relayNodes.length ? `<div class="ncard-s active-node-row" onclick="event.stopPropagation()">
         <span class="dim">当前出口</span>
         <span class="active-node-current" title="网关实际选择">${esc(currentNode ? currentNode.name : '等待网关选择')}</span>
         <span class="group-node-lat ${nodeLatencyClass(currentNode || {})}">${esc(currentNode ? nodeLatencyLabel(currentNode) : '—')}</span>
@@ -2505,7 +2517,7 @@ function renderGroups() {
           </button>
           <div class="node-picker-menu">
             <button class="node-picker-option${!g.active_node ? ' selected' : ''}" type="button" onclick="event.preventDefault(); event.stopPropagation(); chooseNode('${g.id}', '')"><span class="node-picker-name">${g.strategy === 'manual' ? '按列表顺序' : '自动选择'}</span><span class="node-picker-lat" style="color:#8b8d98">—</span></button>
-            ${nodes.map(n => `<button class="node-picker-option${g.active_node === n.id ? ' selected' : ''}" type="button" onclick="event.preventDefault(); event.stopPropagation(); chooseNode('${g.id}', '${esc(n.id)}')"><span class="node-picker-name">${esc(n.name)}</span><span class="node-picker-lat" style="color:${nodeLatencyColor(n)}">${esc(nodeLatencyLabel(n))}</span></button>`).join('')}
+            ${nodes.map(n => `<button ${n.relay_supported === false ? 'disabled' : ''} class="node-picker-option${g.active_node === n.id ? ' selected' : ''}" type="button" onclick="event.preventDefault(); event.stopPropagation(); chooseNode('${g.id}', '${esc(n.id)}')"><span class="node-picker-name">${esc(n.name)}</span><span class="node-picker-lat" style="color:${nodeLatencyColor(n)}">${esc(nodeLatencyLabel(n))}</span></button>`).join('')}
           </div>
         </div>
       </div>` : ''}
@@ -3230,6 +3242,9 @@ async function loadPublish() {
   state.publish = await api('/api/publish');
   $('pubAclUrl').textContent = state.publish.acl_url;
   $('pubConfUrl').textContent = state.publish.conf_url || '';
+  $('clashCount').textContent = state.publish.clash_count + ' / ' + state.publish.node_count + ' 个节点 · 分组与规则';
+  $('clashUrl').textContent = state.publish.clash_count ? state.publish.clash_url : '暂无兼容节点';
+  $('copyClash').disabled = !state.publish.clash_count;
   const gatewayUrl = state.publish.surge_gateway_url
     || `${location.origin}/surge/${state.publish.token}/gateway.conf`;
   const gatewayImport = state.publish.surge_gateway_import_url
@@ -3408,7 +3423,8 @@ function renderPublishGroups() {
 }
 async function rotateToken() {
   if (!confirm('重置后旧订阅链接立即失效，客户端需重新添加，确定？')) return;
-  state.publish = await api('/api/publish/rotate', {method: 'POST'});
+  await api('/api/publish/rotate', {method: 'POST'});
+  await loadPublish();
   $('pubAclUrl').textContent = state.publish.acl_url;
   renderGroups();
   toast('Token 已重置');
