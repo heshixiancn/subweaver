@@ -4,7 +4,7 @@ services:
     container_name: subweaver
     restart: unless-stopped
     env_file:
-      - .env.local
+      - .env
     environment:
       TZ: Asia/Shanghai
       HOST: 0.0.0.0
@@ -13,9 +13,14 @@ services:
       SS_SOCKS_ADVERTISE: "${LAN_IP:-192.168.0.4}"
       SS_OUTPUT_DIR: /tmp/subweaver-output
     ports:
-      - "${LAN_IP:-192.168.0.4}:5017:5017"
+      - "${LAN_IP:-192.168.0.4}:${WEB_PORT:-15017}:5017"
       - "${LAN_IP:-192.168.0.4}:18080-18089:18080-18089/tcp"
       - "${LAN_IP:-192.168.0.4}:18080-18089:18080-18089/udp"
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     networks:
       - mysql-network
 

@@ -44,7 +44,7 @@ class Store:
         with closing(self.connect()) as conn, conn.cursor() as cur:
             cur.execute("SELECT revision FROM sw_state WHERE id=1")
             if not cur.fetchone():
-                raise RuntimeError("请先执行 sql/02_schema.sql")
+                raise RuntimeError("请先执行 sql/init.sql")
 
     def connect(self):
         return pymysql.connect(**self.options)
