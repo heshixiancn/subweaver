@@ -1979,7 +1979,7 @@ function updateKpis() {
 
 /* ---------------- nodes ---------------- */
 async function loadNodes() {
-  const {nodes} = await api('/api/nodes');
+  const {nodes} = await api('/api/nodes?compact=1');
   state.nodes = nodes;
   renderNodeTable();
   updateKpis();

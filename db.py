@@ -6,7 +6,7 @@ from relational import TABLES, HEALTH, rows, unpack, write_diff
 import os
 import sys
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 
 import pymysql
 from dotenv import load_dotenv
@@ -41,6 +41,7 @@ class Store:
     def initialize(self):
         self.cached = None
         self.lock = threading.RLock()
+        self.connection = None
         with closing(self.connect()) as conn, conn.cursor() as cur:
             cur.execute("SELECT revision FROM sw_state WHERE id=1")
             if not cur.fetchone():
@@ -49,8 +50,23 @@ class Store:
     def connect(self):
         return pymysql.connect(**self.options)
 
+    @contextmanager
+    def session(self):
+        # 请求持有 store 锁期间复用连接，退出时清理事务状态。
+        if self.connection is None:
+            self.connection = self.connect()
+        conn = self.connection
+        try:
+            conn.ping(reconnect=True)
+            yield conn
+            conn.rollback()
+        except BaseException:
+            conn.close()
+            self.connection = None
+            raise
+
     def load_all(self):
-        with self.lock, closing(self.connect()) as conn, conn.cursor() as cur:
+        with self.lock, self.session() as conn, conn.cursor() as cur:
             cur.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
             cur.execute('SELECT revision,legacy_pending FROM sw_state WHERE id=1')
             rev, pending = cur.fetchone()
@@ -62,7 +78,7 @@ class Store:
             return copy.deepcopy(self.cached)
 
     def save_all(self, data, from_snapshot=False):
-        with self.lock, closing(self.connect()) as conn, conn.cursor() as cur:
+        with self.lock, self.session() as conn, conn.cursor() as cur:
             rev = data['_revision']
             if rev and self.cached is None:
                 self.load_all()
@@ -93,7 +109,7 @@ class Store:
             self.cached = None
 
     def save_health(self, targets, revision):
-        with self.lock, closing(self.connect()) as conn, conn.cursor() as cur:
+        with self.lock, self.session() as conn, conn.cursor() as cur:
             cur.execute('SELECT revision FROM sw_state WHERE id=1 FOR SHARE')
             if cur.fetchone()[0] != revision:
                 raise Conflict()

@@ -172,6 +172,7 @@ class Gateway:
     def __init__(self):
         self.lock = threading.RLock()
         self.proc = self.config = self.bridge = None
+        self.config_revision = None
         self.error = ''
         self.session = requests.Session()
         self.session.trust_env = False
@@ -244,20 +245,28 @@ class Gateway:
     def sync(self, data, members, rotate=False):
         import random
         with self.lock:
-            config = build(data,members)
-            specs = {'n-'+n['id']:tls_spec(n) for n in data['nodes']
-                     if n.get('type')=='socks5-tls' and mapped(n)}
-            if specs:
-                if not self.bridge:
-                    self.bridge = TLSBridge()
-                ports = self.bridge.update(set(specs.values()) | set(self.bridge.servers))
-                for p in config['outbounds']:
-                    if p['tag'] in specs:
-                        p['server_port'] = ports[specs[p['tag']]]
-            if not self.apply(config):
-                return False
-            if self.bridge:
-                self.bridge.update(set(specs.values()))
+            revision = data.get('_revision')
+            if (revision is not None and revision == self.config_revision
+                    and self.config is not None and self.status()['running']):
+                # 健康状态变化只影响策略选择，不改变网关配置。
+                config = self.config
+            else:
+                config = build(data,members)
+                specs = {'n-'+n['id']:tls_spec(n) for n in data['nodes']
+                         if n.get('type')=='socks5-tls' and mapped(n)}
+                if specs:
+                    if not self.bridge:
+                        self.bridge = TLSBridge()
+                    ports = self.bridge.update(set(specs.values()) | set(self.bridge.servers))
+                    for p in config['outbounds']:
+                        if p['tag'] in specs:
+                            p['server_port'] = ports[specs[p['tag']]]
+                if not self.apply(config):
+                    self.config_revision = None
+                    return False
+                if self.bridge:
+                    self.bridge.update(set(specs.values()))
+                self.config_revision = revision
             self.current = {}
             self.offset = getattr(self,'offset',{})
             selectors = {x['tag']:x['outbounds'] for x in config['outbounds'] if x['type']=='selector'}

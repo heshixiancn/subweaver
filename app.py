@@ -11,6 +11,7 @@ Shadowsocks Web 配置管理器
 """
 import base64
 import concurrent.futures
+import itertools
 from collections import Counter
 import datetime
 from functools import wraps
@@ -233,15 +234,20 @@ def load_data():
         # 当前节点不能只依赖易变的节点 ID：订阅刷新后若机场重排或重建记录，
         # 仍按稳定指纹恢复用户选择，避免刷新页面/订阅后静默丢失。
         node_by_id = {n.get("id"): n for n in data["nodes"]}
-        node_by_fp = {_node_fingerprint(n): n for n in data["nodes"]}
+        node_by_fp = None
+        def _find_fingerprint_node(fp):
+            nonlocal node_by_fp
+            if node_by_fp is None:
+                node_by_fp = {_node_fingerprint(n): n for n in data["nodes"]}
+            return node_by_fp.get(fp)
         for g in data["groups"]:
             current = node_by_id.get(g.get("active_node"))
             fp = g.get("active_node_fingerprint") or ( _node_fingerprint(current) if current else "")
             if current and fp != g.get("active_node_fingerprint"):
                 g["active_node_fingerprint"] = fp
                 changed = True
-            elif not current and fp and fp in node_by_fp:
-                g["active_node"] = node_by_fp[fp]["id"]
+            elif not current and fp and (matched := _find_fingerprint_node(fp)):
+                g["active_node"] = matched["id"]
                 changed = True
             elif g.get("active_node") and not current:
                 g["active_node"] = ""
@@ -605,14 +611,19 @@ def _deep_check_locked(node_ids=None):
                 return nid, None, "测速请求超时"
             except Exception as exc:
                 return nid, None, str(exc)[:240] or "测速请求失败"
-        with concurrent.futures.ThreadPoolExecutor(max_workers=48) as ex:
-            futs = [ex.submit(probe_one, n["id"], name_by_id[n["id"]])
-                    for n in targets if n["id"] in name_by_id]
-            for fut in concurrent.futures.as_completed(futs):
-                nid, delay, error = fut.result()
-                results[nid] = delay
-                if error:
-                    results[f"{nid}:error"] = error
+        # 限制同时握手和待执行任务的数量，避免大订阅造成内存峰值。
+        workers = 12
+        jobs = iter((n["id"], name_by_id[n["id"]]) for n in targets if n["id"] in name_by_id)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+            pending = {ex.submit(probe_one, *job) for job in itertools.islice(jobs, workers)}
+            while pending:
+                done, pending = concurrent.futures.wait(pending, return_when=concurrent.futures.FIRST_COMPLETED)
+                for fut in done:
+                    nid, delay, error = fut.result()
+                    results[nid] = delay
+                    if error:
+                        results[f"{nid}:error"] = error
+                pending.update(ex.submit(probe_one, *job) for job in itertools.islice(jobs, len(done)))
     out, now = [], time.strftime("%Y-%m-%d %H:%M:%S")
     for n in targets:
         if n["id"] not in name_by_id:
@@ -1398,16 +1409,36 @@ def api_logout():
 
 
 # ---------------------------------------------------------------- nodes
+_relay_cache_lock = threading.Lock()
+_relay_cache_revision = None
+_relay_cache = {}
+
+
+def relay_support(data):
+    """缓存配置版本对应的支持状态，健康状态更新不影响协议映射。"""
+    global _relay_cache_revision, _relay_cache
+    with _relay_cache_lock:
+        if _relay_cache_revision != data['_revision']:
+            _relay_cache = {n['id']: bool(gateway.mapped(n)) for n in data['nodes']}
+            _relay_cache_revision = data['_revision']
+        return _relay_cache
+
+
 @app.route("/api/nodes", methods=["GET"])
 @auth_required
 def api_nodes():
     data = load_data()
+    supported = relay_support(data)
+    compact = request.args.get('compact') == '1'
     out = []
     for n in data["nodes"]:
         n = dict(n)
         n["type"] = n.get("type", "ss")
-        n["relay_supported"] = bool(gateway.mapped(n))
-        n["uri"] = protocols.make_uri(n)        # 供前端一键复制
+        n["relay_supported"] = supported[n['id']]
+        if compact:
+            n.pop('uri', None)
+        else:
+            n["uri"] = protocols.make_uri(n)    # 保留完整接口供调用方使用
         out.append(n)
     return jsonify({"nodes": out})
 
