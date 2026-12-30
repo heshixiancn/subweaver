@@ -1,5 +1,6 @@
 """Relational MySQL store for a single application process."""
 import copy
+import atexit
 import threading
 import json
 from relational import TABLES, HEALTH, rows, unpack, write_diff
@@ -42,6 +43,7 @@ class Store:
         self.cached = None
         self.lock = threading.RLock()
         self.connection = None
+        atexit.register(self.close)
         with closing(self.connect()) as conn, conn.cursor() as cur:
             cur.execute("SELECT revision FROM sw_state WHERE id=1")
             if not cur.fetchone():
@@ -49,6 +51,12 @@ class Store:
 
     def connect(self):
         return pymysql.connect(**self.options)
+
+    def close(self):
+        with self.lock:
+            if self.connection is not None:
+                self.connection.close()
+                self.connection = None
 
     @contextmanager
     def session(self):

@@ -178,7 +178,7 @@ class Gateway:
         self.session.trust_env = False
         self.secret = secrets.token_urlsafe(32)
         self.session.headers['Authorization'] = 'Bearer '+self.secret
-        atexit.register(self.stop)
+        atexit.register(self.close)
 
     def status(self):
         with self.lock:
@@ -189,7 +189,15 @@ class Gateway:
         with self.lock:
             self._terminate()
             if self.bridge:
-                self.bridge.update(set())
+                self.bridge.close()
+                self.bridge = None
+            self.config = self.config_revision = None
+
+    def close(self):
+        try:
+            self.stop()
+        finally:
+            self.session.close()
 
     def _terminate(self):
         with self.lock:
@@ -254,6 +262,8 @@ class Gateway:
                 config = build(data,members)
                 specs = {'n-'+n['id']:tls_spec(n) for n in data['nodes']
                          if n.get('type')=='socks5-tls' and mapped(n)}
+                previous_bridge = self.bridge
+                previous_specs = set(self.bridge.servers) if self.bridge else set()
                 if specs:
                     if not self.bridge:
                         self.bridge = TLSBridge()
@@ -262,6 +272,12 @@ class Gateway:
                         if p['tag'] in specs:
                             p['server_port'] = ports[specs[p['tag']]]
                 if not self.apply(config):
+                    if self.bridge:
+                        if previous_bridge:
+                            self.bridge.update(previous_specs)
+                        else:
+                            self.bridge.close()
+                            self.bridge = None
                     self.config_revision = None
                     return False
                 if self.bridge:

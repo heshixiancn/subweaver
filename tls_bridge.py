@@ -8,10 +8,15 @@ class TLSBridge:
     def __init__(self):
         self.loop = asyncio.new_event_loop()
         self.servers = {}
+        self.connections = set()
+        self.closed = False
         self.context = ssl.create_default_context()
-        threading.Thread(target=self.loop.run_forever, daemon=True).start()
+        self.thread = threading.Thread(target=self.loop.run_forever, daemon=True)
+        self.thread.start()
 
     async def relay(self, reader, writer, spec):
+        current = asyncio.current_task()
+        self.connections.add(current)
         host, port, sni, insecure = spec
         upstream = None
         tasks = []
@@ -41,6 +46,16 @@ class TLSBridge:
             writer.close()
             if upstream:
                 upstream.close()
+            try:
+                await asyncio.wait_for(asyncio.gather(
+                    *(w.wait_closed() for w in (writer, upstream) if w),
+                    return_exceptions=True), 3)
+            except asyncio.TimeoutError:
+                writer.transport.abort()
+                if upstream:
+                    upstream.transport.abort()
+            finally:
+                self.connections.discard(current)
 
     async def configure(self, specs):
         for key in set(self.servers) - set(specs):
@@ -54,4 +69,36 @@ class TLSBridge:
         return {k:v.sockets[0].getsockname()[1] for k,v in self.servers.items()}
 
     def update(self, specs):
-        return asyncio.run_coroutine_threadsafe(self.configure(specs), self.loop).result(5)
+        if self.closed:
+            raise RuntimeError('TLS bridge closed')
+        future = asyncio.run_coroutine_threadsafe(self.configure(specs), self.loop)
+        try:
+            return future.result(5)
+        except TimeoutError:
+            future.cancel()
+            raise
+
+    def close(self):
+        if self.closed:
+            return
+        self.closed = True
+
+        async def shutdown():
+            await self.configure(set())
+            tasks = list(self.connections)
+            for task in tasks:
+                task.cancel()
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
+            await self.loop.shutdown_asyncgens()
+            await self.loop.shutdown_default_executor()
+
+        future = asyncio.run_coroutine_threadsafe(shutdown(), self.loop)
+        try:
+            future.result(10)
+        finally:
+            future.cancel()
+            self.loop.call_soon_threadsafe(self.loop.stop)
+            self.thread.join(timeout=5)
+            if not self.thread.is_alive():
+                self.loop.close()
